@@ -24,10 +24,23 @@ actor NotchIslandBridge {
         case error
     }
 
+    struct ChangedFileDTO: Codable, Sendable {
+        let path: String
+        let editCount: Int
+        let isCreated: Bool
+    }
+
     struct SyncPayload: Sendable {
         let sessionId: String
         let workspace: String
+        let cwd: String
         let model: String
+        let thoughtLevel: String
+        let executionMode: String
+        let sandboxEnabled: Bool
+        let contextUsed: Int
+        let contextSize: Int
+        let changedFiles: [ChangedFileDTO]
         let title: String
         let status: SessionState
         let focus: String
@@ -107,9 +120,33 @@ actor NotchIslandBridge {
 
         let nowTs = now.timeIntervalSince1970
         entry["id"] = payload.sessionId
+        entry["source"] = "agyspark"
         entry["workspace"] = payload.workspace.isEmpty ? "AGYSpark" : payload.workspace
+        if !payload.cwd.isEmpty {
+            entry["cwd"] = payload.cwd
+        }
         if !payload.model.isEmpty {
             entry["model"] = payload.model
+        }
+        if !payload.thoughtLevel.isEmpty {
+            entry["thoughtLevel"] = payload.thoughtLevel
+        }
+        if !payload.executionMode.isEmpty {
+            entry["executionMode"] = payload.executionMode
+        }
+        entry["sandboxEnabled"] = payload.sandboxEnabled
+        if payload.contextSize > 0 {
+            entry["contextUsed"] = payload.contextUsed
+            entry["contextSize"] = payload.contextSize
+        }
+        if !payload.changedFiles.isEmpty {
+            entry["changedFiles"] = payload.changedFiles.prefix(20).map { file in
+                [
+                    "path": file.path,
+                    "editCount": file.editCount,
+                    "isCreated": file.isCreated
+                ] as [String: Any]
+            }
         }
         if !payload.title.isEmpty {
             entry["title"] = String(payload.title.prefix(64))

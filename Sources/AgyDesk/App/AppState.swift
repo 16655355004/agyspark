@@ -78,6 +78,10 @@ final class AppState: ObservableObject {
     private var bufferedThoughtDelta: String = ""
     private var flushTask: Task<Void, Never>?
     private var pendingAutoAskPrompt: String?
+    private var pendingAutoAskShouldSend: Bool = false
+    private var pendingOpenSessionId: String?
+    private var lastHandledURLString: String?
+    private var lastHandledURLDate: Date = .distantPast
     private var hasBootstrapped = false
 
     private let recentWorkspacesKey = "com.dwh.AgyDesk.recentWorkspaces"
@@ -231,9 +235,21 @@ final class AppState: ObservableObject {
             connectionState = .ready
             liveStatusText = ""
 
-            if let pendingPrompt = pendingAutoAskPrompt {
+            if let pendingSid = pendingOpenSessionId {
+                pendingOpenSessionId = nil
+                if let existing = sessions.first(where: { $0.sessionId == pendingSid }) {
+                    selectSession(existing)
+                } else {
+                    try? await openExistingSession(sessionId: pendingSid, cwd: workingDirectory.path)
+                }
+            } else if let pendingPrompt = pendingAutoAskPrompt {
+                let shouldSend = pendingAutoAskShouldSend
                 pendingAutoAskPrompt = nil
+                pendingAutoAskShouldSend = false
                 draftText = pendingPrompt
+                if shouldSend && !isStreaming {
+                    sendCurrentDraft()
+                }
             }
         } catch {
             liveStatusText = ""
@@ -692,6 +708,21 @@ final class AppState: ObservableObject {
     func handleIncomingURL(_ url: URL) {
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "agyspark" || scheme == "agydesk" else { return }
+
+        // Deduplicate identical URLs if both NSApplicationDelegate and SwiftUI .onOpenURL fire
+        let now = Date()
+        if lastHandledURLString == url.absoluteString,
+           now.timeIntervalSince(lastHandledURLDate) < 0.5 {
+            return
+        }
+        lastHandledURLString = url.absoluteString
+        lastHandledURLDate = now
+
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.canBecomeKey }) {
+            window.makeKeyAndOrderFront(nil)
+        }
+
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let queryItems = components?.queryItems ?? []
         func query(_ name: String) -> String? {
@@ -699,26 +730,65 @@ final class AppState: ObservableObject {
         }
 
         let host = url.host?.lowercased() ?? ""
+        var didChangeWorkspace = false
         if let cwd = query("cwd"), !cwd.isEmpty {
-            let dirURL = URL(fileURLWithPath: cwd)
+            let dirURL = URL(fileURLWithPath: cwd).standardizedFileURL
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: dirURL.path, isDirectory: &isDir), isDir.boolValue {
-                selectWorkingDirectory(dirURL)
+                if dirURL != workingDirectory.standardizedFileURL {
+                    didChangeWorkspace = true
+                    selectWorkingDirectory(dirURL)
+                }
             }
         }
 
         if host == "open", let sid = query("session"), !sid.isEmpty {
-            if let existing = sessions.first(where: { $0.sessionId == sid }) {
-                selectSession(existing)
-            } else if connectionState == .ready {
-                Task { try? await openExistingSession(sessionId: sid, cwd: workingDirectory.path) }
+            if connectionState == .ready && !didChangeWorkspace {
+                if let existing = sessions.first(where: { $0.sessionId == sid }) {
+                    selectSession(existing)
+                } else {
+                    Task { try? await openExistingSession(sessionId: sid, cwd: workingDirectory.path) }
+                }
+            } else {
+                pendingOpenSessionId = sid
             }
+        } else if host == "new" {
+            if connectionState == .ready && !didChangeWorkspace {
+                startNewConversation()
+            }
+        } else if host == "config" {
+            applyIncomingConfigParams(model: query("model"), effort: query("effort"), mode: query("mode"))
         } else if host == "ask", let prompt = query("text"), !prompt.isEmpty {
-            if connectionState == .ready {
+            applyIncomingConfigParams(model: query("model"), effort: query("effort"), mode: query("mode"))
+            let sendFlag = query("send")?.lowercased()
+            let shouldSend = (sendFlag == "1" || sendFlag == "true" || sendFlag == "yes")
+            if connectionState == .ready && !didChangeWorkspace {
                 draftText = prompt
+                if shouldSend && !isStreaming {
+                    sendCurrentDraft()
+                }
             } else {
                 pendingAutoAskPrompt = prompt
+                pendingAutoAskShouldSend = shouldSend
             }
+        }
+    }
+
+    private func applyIncomingConfigParams(model: String?, effort: String?, mode: String?) {
+        if let model, !model.isEmpty, let opt = modelOption,
+           opt.options.contains(where: { $0.value == model }),
+           opt.currentValue != model {
+            updateConfigOption(configId: opt.id, value: model)
+        }
+        if let effort, !effort.isEmpty, let opt = thoughtLevelOption,
+           opt.options.contains(where: { $0.value == effort }),
+           opt.currentValue != effort {
+            updateConfigOption(configId: opt.id, value: effort)
+        }
+        if let mode, !mode.isEmpty, let opt = modeOption,
+           opt.options.contains(where: { $0.value == mode }),
+           opt.currentValue != mode {
+            updateConfigOption(configId: opt.id, value: mode)
         }
     }
 
@@ -1090,6 +1160,13 @@ final class AppState: ObservableObject {
         )
     }
 
+    private func currentTurnChangedFilesDTO() -> [NotchIslandBridge.ChangedFileDTO] {
+        let latestFiles = messages.last(where: { $0.role == .assistant && !$0.changedFiles.isEmpty })?.changedFiles ?? []
+        return latestFiles.prefix(20).map {
+            NotchIslandBridge.ChangedFileDTO(path: $0.path, editCount: $0.editCount, isCreated: $0.isCreated)
+        }
+    }
+
     private func syncToNotchIsland(
         status: NotchIslandBridge.SessionState,
         focus: String,
@@ -1100,10 +1177,18 @@ final class AppState: ObservableObject {
         alertSubtitle: String?
     ) {
         guard notchSyncEnabled, let sid = activeSessionId else { return }
+        let changedFiles = currentTurnChangedFilesDTO()
         let payload = NotchIslandBridge.SyncPayload(
             sessionId: sid,
             workspace: currentWorkspaceDisplayName,
+            cwd: workingDirectory.path,
             model: currentModelValue,
+            thoughtLevel: thoughtLevelOption?.currentValue ?? "",
+            executionMode: modeOption?.currentValue ?? "",
+            sandboxEnabled: sandboxEnabled,
+            contextUsed: contextUsage?.used ?? 0,
+            contextSize: contextUsage?.size ?? 0,
+            changedFiles: changedFiles,
             title: activeSessionTitle,
             status: status,
             focus: focus,
