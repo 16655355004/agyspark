@@ -1,0 +1,9 @@
+.build/
+.DS_Store
+AgyDesk.app/
+AGYSpark.app/
+*.dmg
+*.zip
+*.sha256
+.swiftpm/
+xcuserdata/
