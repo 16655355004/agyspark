@@ -73,11 +73,11 @@ struct MainWindowView: View {
                                 AppUpdateBannerView(updater: state.updater)
 
                                 if state.collabConfig.isEnabled {
-                                    CollabActiveBannerView(state: state)
-                                }
-
-                                // Authentic Antigravity 2.0 Centered Welcome Composer vs Active Thread
-                                if state.messages.isEmpty && !state.isSwitchingSession {
+                                    // Cute Grok-style Multi-Agent Huddle Room (they discuss & question each other, then hand you the clean final result!)
+                                    CollabHuddleStageView(state: state)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .transition(.opacity)
+                                } else if state.messages.isEmpty && !state.isSwitchingSession {
                                     ScrollView {
                                         VStack(spacing: 22) {
                                             Spacer(minLength: 48)

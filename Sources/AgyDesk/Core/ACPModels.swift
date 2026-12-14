@@ -624,6 +624,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     var agentRoleBadge: String?
     var brandOverride: AIBrand?
     var handoff: AgentHandoffInfo?
+    var isCollabFinalResult: Bool
     let timestamp: Date
     var isStreaming: Bool
     var isThinkingActive: Bool
@@ -641,6 +642,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         agentRoleBadge: String? = nil,
         brandOverride: AIBrand? = nil,
         handoff: AgentHandoffInfo? = nil,
+        isCollabFinalResult: Bool = false,
         timestamp: Date = Date(),
         isStreaming: Bool = false,
         isThinkingActive: Bool = false,
@@ -659,6 +661,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         self.agentRoleBadge = agentRoleBadge
         self.brandOverride = brandOverride
         self.handoff = handoff
+        self.isCollabFinalResult = isCollabFinalResult
         self.timestamp = timestamp
         self.isStreaming = isStreaming
         self.isThinkingActive = isThinkingActive

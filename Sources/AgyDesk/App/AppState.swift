@@ -76,6 +76,9 @@ final class AppState: ObservableObject {
     }
     @Published var showCollabPopover: Bool = false
     @Published private(set) var collabPhaseLabel: String = ""
+    @Published private(set) var activeCollabSpeaker: CollabAgentChoice? = nil
+    @Published private(set) var activeCollabSpeechSnippet: String = ""
+    @Published private(set) var collabJustCompleted: Bool = false
 
     // MARK: - Multi-Tab Workspace Sessions
     @Published private(set) var tabs: [WorkspaceTab] = []
@@ -1162,6 +1165,9 @@ final class AppState: ObservableObject {
 
         wasCanceledByUser = false
         pendingPermission = nil
+        collabJustCompleted = false
+        activeCollabSpeaker = nil
+        activeCollabSpeechSnippet = ""
         activeTurnStartedAt = Date().timeIntervalSince1970
         isStreaming = true
 
@@ -1331,28 +1337,31 @@ final class AppState: ObservableObject {
                 roleBadge: "首席审查官 · 第 \(round)/\(rounds) 轮",
                 prompt: reviewPrompt,
                 attachments: [],
-                readOnlyHint: true
+                readOnlyHint: true,
+                isFinalDeliverableCandidate: true
             )
             if wasCanceledByUser { throw CancellationError() }
 
             let verdict = CollabPrompts.parseVerdict(from: reviewText)
             if verdict == .approved {
+                markLastAssistantAsCollabFinalResult()
                 appendHandoffCard(
                     from: cfg.director,
                     to: cfg.worker,
                     stageTitle: "审查通过 (APPROVE)",
-                    detail: "\(cfg.director.shortName) 验收通过，本轮联动任务完成！",
+                    detail: "\(cfg.director.shortName) 验收通过，已生成最终交付结果！",
                     verdict: .approved
                 )
                 return
             }
 
             if !cfg.autoFixOnReject || round == rounds {
+                markLastAssistantAsCollabFinalResult()
                 appendHandoffCard(
                     from: cfg.director,
                     to: cfg.worker,
-                    stageTitle: "需关注修改意见 (REQUEST_CHANGES)",
-                    detail: round == rounds ? "已达到最大审查轮次 (\(rounds))，请人工确认或继续微调" : "自动返工已关闭，可随时人工接管",
+                    stageTitle: "已汇总审查意见 (REQUEST_CHANGES)",
+                    detail: round == rounds ? "已达到最大审查轮次 (\(rounds))，最终结论已呈现" : "自动返工已关闭，可随时人工接管",
                     verdict: .changesRequested
                 )
                 return
@@ -1389,11 +1398,15 @@ final class AppState: ObservableObject {
         attachments: [ChatAttachment],
         cfg: CollabConfig
     ) async throws {
-        collabPhaseLabel = "1/3 \(cfg.director.shortName) 独立分析"
+        collabPhaseLabel = "1/3 \(cfg.director.shortName) 提出观点并向 \(cfg.worker.shortName) 提问"
+        let openingPrompt = CollabPrompts.dualDebateOpeningPrompt(
+            userRequest: userPrompt,
+            partnerName: cfg.worker.displayName
+        )
         let answerA = try await runAgentStep(
             choice: cfg.director,
-            roleBadge: "专家 A · 独立方案",
-            prompt: userPrompt,
+            roleBadge: "\(cfg.director.shortName) · 首轮观点与提问",
+            prompt: openingPrompt,
             attachments: attachments,
             readOnlyHint: true
         )
@@ -1402,17 +1415,22 @@ final class AppState: ObservableObject {
         appendHandoffCard(
             from: cfg.director,
             to: cfg.worker,
-            stageTitle: "独立第二意见",
-            detail: "现在邀请 \(cfg.worker.shortName) 独立思考同一问题，避免锚定偏差",
+            stageTitle: "向伙伴发问与挑刺",
+            detail: "\(cfg.director.shortName) 抛出观点与追问，轮到 \(cfg.worker.shortName) 回应与反问",
             verdict: .info
         )
 
-        collabPhaseLabel = "2/3 \(cfg.worker.shortName) 独立分析"
+        collabPhaseLabel = "2/3 \(cfg.worker.shortName) 回应并反问 \(cfg.director.shortName)"
+        let counterPrompt = CollabPrompts.dualDebateCounterPrompt(
+            userRequest: userPrompt,
+            partnerName: cfg.director.displayName,
+            partnerOpening: answerA
+        )
         let answerB = try await runAgentStep(
             choice: cfg.worker,
-            roleBadge: "专家 B · 独立方案",
-            prompt: userPrompt,
-            attachments: attachments,
+            roleBadge: "\(cfg.worker.shortName) · 回应与反问",
+            prompt: counterPrompt,
+            attachments: [],
             readOnlyHint: true
         )
         if wasCanceledByUser { throw CancellationError() }
@@ -1420,12 +1438,12 @@ final class AppState: ObservableObject {
         appendHandoffCard(
             from: cfg.worker,
             to: cfg.director,
-            stageTitle: "交叉对比与最终裁决",
-            detail: "将两份独立方案交回 \(cfg.director.shortName) 融合定稿",
-            verdict: .info
+            stageTitle: "达成共识 · 生成最终结果",
+            detail: "两位小团子完成互相追问，由 \(cfg.director.shortName) 汇总最终结论交给你",
+            verdict: .approved
         )
 
-        collabPhaseLabel = "3/3 \(cfg.director.shortName) 综合裁决"
+        collabPhaseLabel = "3/3 \(cfg.director.shortName) 汇总最终结论"
         let synthPrompt = CollabPrompts.dualDebateSynthesisPrompt(
             userRequest: userPrompt,
             agentAName: cfg.director.displayName,
@@ -1435,11 +1453,19 @@ final class AppState: ObservableObject {
         )
         _ = try await runAgentStep(
             choice: cfg.director,
-            roleBadge: "会诊裁决 · 综合方案",
+            roleBadge: "最终会诊结论",
             prompt: synthPrompt,
             attachments: [],
-            readOnlyHint: true
+            readOnlyHint: true,
+            isFinalDeliverableCandidate: true
         )
+        markLastAssistantAsCollabFinalResult()
+    }
+
+    private func markLastAssistantAsCollabFinalResult() {
+        if let idx = messages.lastIndex(where: { $0.role == .assistant }) {
+            messages[idx].isCollabFinalResult = true
+        }
     }
 
     /// One-click Cross-Review of any single assistant reply using another available engine.
@@ -1582,14 +1608,19 @@ final class AppState: ObservableObject {
         roleBadge: String,
         prompt: String,
         attachments: [ChatAttachment],
-        readOnlyHint: Bool
+        readOnlyHint: Bool,
+        isFinalDeliverableCandidate: Bool = false
     ) async throws -> String {
+        activeCollabSpeaker = choice
+        activeCollabSpeechSnippet = "\(roleBadge)…"
+
         let msg = ChatMessage(
             role: .assistant,
             text: "",
             modelName: choice.displayName,
             agentRoleBadge: roleBadge,
             brandOverride: choice.brand,
+            isCollabFinalResult: isFinalDeliverableCandidate,
             timestamp: Date(),
             isStreaming: true
         )
@@ -1830,8 +1861,18 @@ final class AppState: ObservableObject {
         activeAssistantMessageID = nil
         wasCanceledByUser = false
         collabPhaseLabel = ""
+        activeCollabSpeaker = nil
+        activeCollabSpeechSnippet = ""
+        collabJustCompleted = true
         liveStatusText = ""
         saveActiveTabSnapshot()
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4.5))
+            if self?.isStreaming == false {
+                self?.collabJustCompleted = false
+            }
+        }
 
         syncToNotchIsland(
             status: .completed,
@@ -1855,6 +1896,9 @@ final class AppState: ObservableObject {
         activeTurnTask = nil
         wasCanceledByUser = false
         collabPhaseLabel = ""
+        activeCollabSpeaker = nil
+        activeCollabSpeechSnippet = ""
+        collabJustCompleted = false
         liveStatusText = "联动已停止"
         if let msgID = activeAssistantMessageID,
            let idx = messages.firstIndex(where: { $0.id == msgID }) {
@@ -2267,6 +2311,10 @@ final class AppState: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !snippet.isEmpty {
                 let tail = snippet.count > 72 ? "…" + String(snippet.suffix(70)) : snippet
+                if collabConfig.isEnabled {
+                    let cuteTail = snippet.count > 42 ? "…" + String(snippet.suffix(40)) : snippet
+                    activeCollabSpeechSnippet = cuteTail
+                }
                 syncToNotchIsland(
                     status: .running,
                     focus: tail,
@@ -2352,6 +2400,9 @@ final class AppState: ObservableObject {
 
         if !isReplay {
             liveStatusText = "执行中：\(latestTool.compactLabel)"
+            if collabConfig.isEnabled {
+                activeCollabSpeechSnippet = latestTool.compactLabel
+            }
             syncToNotchIsland(
                 status: .running,
                 focus: latestTool.compactLabel,

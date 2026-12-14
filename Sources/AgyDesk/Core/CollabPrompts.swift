@@ -1,22 +1,21 @@
 import Foundation
 
-/// Prompt templates and structured verdict parsing for Multi-Agent Collaboration
-/// (Director/Reviewer <-> Worker/Coder loops and Dual-Agent Debate).
+/// Prompt templates and structured verdict parsing for Multi-Agent Huddle Collaboration.
+/// Emphasizes authentic peer-to-peer questioning/challenge ("互相问") and a crisp final deliverable for the user.
 enum CollabPrompts {
     static func directorPlanPrompt(userRequest: String, workerName: String, cwd: String) -> String {
         """
-        你现在担任【架构总监 / 任务指挥官】角色，负责指导执行引擎（\(workerName)）在工作区 `\(cwd)` 完成用户的需求。
+        你现在正在内部议事厅与伙伴引擎（\(workerName)）协作解决用户在工作区 `\(cwd)` 提出的任务。
 
-        ⚠️ 重要规则：
-        1. 本阶段你**仅做分析、调研与规划，不要直接修改代码文件**（把实际编码改动交给 \(workerName)）。
-        2. 你可以读取相关文件以充分理解代码上下文。
-        3. 请输出一份清晰、可执行的技术任务书，包含：
-           - **核心目标**：简明拆解用户需求
-           - **涉及文件与具体改动**：精确到文件路径和关键逻辑
-           - **边界条件与验收标准**：执行方完成后应如何自检（如编译/测试命令）
+        ⚠️ 规则：
+        1. 本阶段你**仅做分析、规划与向伙伴提问，不要直接修改代码文件**（实际编码交给 \(workerName)）。
+        2. 你可以读取关键文件以了解上下文。
+        3. 请用对话协作的口吻向 \(workerName) 布置清晰方案，包含：
+           - **核心拆解与改动路径**（精确到文件与要点）
+           - **给 \(workerName) 的关键追问/注意项**（如边界条件、并发安全、需要验证的测试项）
 
         ---
-        【用户需求】
+        【用户交给你们的任务】
         \(userRequest)
         """
     }
@@ -27,19 +26,18 @@ enum CollabPrompts {
         directorName: String
     ) -> String {
         """
-        你现在担任【主力开发 / 执行工程师】角色。
-        架构总监（\(directorName)）已为你制定了如下实现方案，请你在当前工作区直接落地代码改动，并在力所能及的范围内运行编译或测试进行自检。
-
-        完成后请简明总结：
-        1. 修改/新增了哪些文件及关键实现点
-        2. 编译/自检结果（如有）
+        你现在正在内部议事厅与伙伴引擎（\(directorName)）协作。
+        \(directorName) 已经提出了初步方案并向你发出了执行与追问，请你在当前工作区直接动手实现、验证编译/测试，然后向 \(directorName) 汇报：
+        1. 回应 \(directorName) 提出的关键问题与设计权衡
+        2. 你实际修改/新增了哪些文件、核心改动是什么
+        3. 如果你在实现中发现原方案有可优化点，也请直接向 \(directorName) 提出反馈或反问
 
         ---
-        【原始用户需求】
+        【原始用户任务】
         \(userRequest)
 
         ---
-        【\(directorName) 制定的技术方案】
+        【\(directorName) 的方案与追问】
         \(directorPlan)
         """
     }
@@ -54,7 +52,7 @@ enum CollabPrompts {
     ) -> String {
         let diffSection: String
         if gitDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            diffSection = "（未检测到 Git 工作区改动，请直接审查下方 \(workerName) 的执行汇报与方案内容。）"
+            diffSection = "（本轮未产生 Git 文件改动，请直接审视下方 \(workerName) 的结论与推理。）"
         } else {
             diffSection = """
             ```diff
@@ -64,22 +62,20 @@ enum CollabPrompts {
         }
 
         return """
-        你现在担任【首席代码审查官（Code Reviewer）】角色（第 \(round)/\(maxRounds) 轮审查）。
-        执行引擎（\(workerName)）刚完成了一轮实现，请你严格审查它的改动。
+        你现在担任内部议事厅的【审查与最终交付官】（第 \(round)/\(maxRounds) 轮交叉审查）。
+        伙伴引擎（\(workerName)）已经给出了执行汇报和代码改动，请你严格核查：
 
-        ⚠️ 重要规则：
-        1. 本阶段你**只负责审查与裁决，不要直接修改代码文件**。
-        2. 请重点检查：功能是否完整覆盖用户需求、是否存在 Bug / 并发风险 / 边界漏判 / 安全隐患 / 代码质量问题。
-        3. 在回复的最末尾，**必须单独一行**输出以下两个裁决标记之一：
-           - 如果改动质量达标、可以交付，输出：`[VERDICT: APPROVE]`
-           - 如果存在必须修复的问题、需要打回给 \(workerName) 返工，输出：`[VERDICT: REQUEST_CHANGES]`，并在上方列出清晰、可执行的逐条修改指令（尽量精确到文件与位置）。
+        ⚠️ 规则：
+        1. 本阶段你**只负责审查、追问与定稿，不要直接修改代码文件**。
+        2. 如果存在 Bug、遗漏需求、并发或边界隐患：直接向 \(workerName) 指出问题并给出逐条修复指令，末尾单独一行输出 `[VERDICT: REQUEST_CHANGES]`。
+        3. 如果质量达标可以交付给用户：请直接面向用户输出一份**干净、完整、结构清晰的最终交付结果**（总结做了什么、改动了哪些文件、关键结论与验证结果，不要让用户去翻你们的内部讨论），末尾单独一行输出 `[VERDICT: APPROVE]`。
 
         ---
-        【原始用户需求】
+        【原始用户任务】
         \(userRequest)
 
         ---
-        【\(workerName) 执行汇报】
+        【\(workerName) 的回应与改动汇报】
         \(workerSummary)
 
         ---
@@ -95,17 +91,51 @@ enum CollabPrompts {
         round: Int
     ) -> String {
         """
-        【第 \(round) 轮返工修复指令】
-        代码审查官（\(reviewerName)）对你上一轮的改动提出了修改意见（REQUEST_CHANGES）。
-        请逐条修复以下问题，并验证编译/测试通过后简明汇报修复情况。
+        【第 \(round) 轮内部打回与修复】
+        伙伴审查官（\(reviewerName)）对你上一轮的实现提出了质疑与修改意见。
+        请逐条修复并验证编译/测试，然后向 \(reviewerName) 简洁汇报修复详情。
 
         ---
-        【原始用户需求】
+        【原始用户任务】
         \(userRequest)
 
         ---
-        【\(reviewerName) 审查意见】
+        【\(reviewerName) 的审查追问与修改要求】
         \(reviewFeedback)
+        """
+    }
+
+    static func dualDebateOpeningPrompt(userRequest: String, partnerName: String) -> String {
+        """
+        你正在内部议事厅和伙伴引擎（\(partnerName)）围绕用户的问题进行**互相提问与深度辩论**（不修改代码文件）。
+        请做两件事：
+        1. 给出你的核心判断与初步方案（简明直击要点）
+        2. 针对最容易出错或有争议的 2~3 个关键点，**直接向 \(partnerName) 提出尖锐问题或请它挑刺验证**。
+
+        ---
+        【用户的问题】
+        \(userRequest)
+        """
+    }
+
+    static func dualDebateCounterPrompt(
+        userRequest: String,
+        partnerName: String,
+        partnerOpening: String
+    ) -> String {
+        """
+        你正在内部议事厅与伙伴引擎（\(partnerName)）互相讨论并挑刺（不修改代码文件）。
+        \(partnerName) 刚刚发表了它的观点并向你提出了问题，请你：
+        1. 正面回答 \(partnerName) 的每个追问，指出它方案中的盲点、风险或更优替代方案
+        2. 提出 1~2 个你认为必须澄清的反问或补充视角，帮团队得出更完美的最终结论。
+
+        ---
+        【用户的问题】
+        \(userRequest)
+
+        ---
+        【\(partnerName) 的观点与提问】
+        \(partnerOpening)
         """
     }
 
@@ -117,22 +147,22 @@ enum CollabPrompts {
         answerB: String
     ) -> String {
         """
-        你现在担任【双模型会诊裁决官】角色。
-        针对同一问题，\(agentAName) 与 \(agentBName) 各自给出了独立分析。请你交叉比对两份回答：
-        1. 指出双方共识点与关键分歧点
-        2. 指出各自方案的优缺点或潜在遗漏
-        3. 融合双方精华，输出一份**最终推荐方案**
+        你与 \(agentBName) 已经完成了内部互相提问与交叉质询。
+        现在请你代表你们两人，直接面向用户输出一份**最终定稿结论**：
+        - 直接给用户最清晰、最准确、可落地的最终答案（融汇双方经过互相质疑后达成一致的最佳方案）
+        - 末尾用 2~3 行简短说明你们在内部讨论中排除了什么坑或达成了什么关键共识。
+        - 不要啰嗦重复对话过程。
 
         ---
-        【原始问题】
+        【原始用户问题】
         \(userRequest)
 
         ---
-        【\(agentAName) 的观点】
+        【\(agentAName) 首轮观点与提问】
         \(answerA)
 
         ---
-        【\(agentBName) 的观点】
+        【\(agentBName) 回应与反问】
         \(answerB)
         """
     }
@@ -174,7 +204,6 @@ enum CollabPrompts {
         if upper.contains("[VERDICT: APPROVE]") || upper.contains("[VERDICT:APPROVE]") {
             return .approved
         }
-        // Fallback heuristics on the tail of the review
         let tail = String(upper.suffix(260))
         if tail.contains("REQUEST_CHANGES") || tail.contains("打回") || tail.contains("不通过") || tail.contains("必须修复") {
             return .changesRequested
