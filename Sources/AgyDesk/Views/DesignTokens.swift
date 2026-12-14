@@ -1,38 +1,44 @@
 import AppKit
 import SwiftUI
 
-/// Obsidian dark-glass design system matching NotchIsland's visual language
-/// with dynamic Gemini Blue / Claude Terracotta brand accents.
+/// Google Antigravity-inspired neutral matte-graphite design system.
+/// Crisp architectural surfaces, 1px subtle hairlines, and restrained semantic accents.
 enum DeskTheme {
-    // Layered dark surfaces
-    static let windowBackground = Color(red: 0.055, green: 0.062, blue: 0.082)
-    static let sidebarBackground = Color(red: 0.068, green: 0.075, blue: 0.098)
-    static let elevatedSurface = Color(red: 0.092, green: 0.102, blue: 0.132)
-    static let popoverSurface = Color(red: 0.088, green: 0.096, blue: 0.125)
-    static let codeBackground = Color(red: 0.042, green: 0.048, blue: 0.065)
+    // Neutral graphite-obsidian surfaces (no bluish tint)
+    static let windowBackground = Color(red: 0.067, green: 0.071, blue: 0.078)    // #111214 Main Canvas
+    static let sidebarBackground = Color(red: 0.086, green: 0.090, blue: 0.102)   // #16171A Left/Right Rail
+    static let elevatedSurface = Color(red: 0.106, green: 0.110, blue: 0.125)     // #1B1C20 Composer & Cards
+    static let surfaceHover = Color(red: 0.137, green: 0.145, blue: 0.169)        // #23252B Hover state
+    static let surfaceSelected = Color(red: 0.153, green: 0.165, blue: 0.196)     // #272A32 Selected row
+    static let popoverSurface = Color(red: 0.118, green: 0.122, blue: 0.141)      // #1E1F24 Popovers
+    static let codeBackground = Color(red: 0.078, green: 0.082, blue: 0.094)      // #141518 Code & Diffs
+    static let userPromptSurface = Color(red: 0.118, green: 0.125, blue: 0.149)   // #1E2026 User prompt block
 
-    // Translucent glass fills
-    static let cardFill = Color.white.opacity(0.048)
-    static let cardFillHover = Color.white.opacity(0.088)
-    static let pillFill = Color.white.opacity(0.065)
-    static let hairline = Color.white.opacity(0.085)
+    // Subtle flat fills & crisp 1px borders
+    static let cardFill = Color(red: 0.098, green: 0.102, blue: 0.118)            // #191A1E
+    static let cardFillHover = Color.white.opacity(0.055)
+    static let pillFill = Color.white.opacity(0.055)
+    static let hairline = Color.white.opacity(0.08)
+    static let borderSubtle = Color.white.opacity(0.09)
+    static let borderStrong = Color.white.opacity(0.15)
 
-    // Semantic accents
-    static let green = Color(red: 0.24, green: 0.88, blue: 0.58)
-    static let amber = Color(red: 1.00, green: 0.74, blue: 0.22)
-    static let red = Color(red: 1.00, green: 0.36, blue: 0.39)
-    static let blue = Color(red: 0.36, green: 0.74, blue: 1.00)
-    static let indigo = Color(red: 0.48, green: 0.44, blue: 1.00)
+    // Restrained Google / Antigravity semantic accents
+    static let blue = Color(red: 0.54, green: 0.71, blue: 0.97)                   // #8AB4F8 Google Blue
+    static let blueStrong = Color(red: 0.35, green: 0.58, blue: 0.98)             // #5994FA
+    static let green = Color(red: 0.25, green: 0.83, blue: 0.56)                  // #40D48F
+    static let amber = Color(red: 0.96, green: 0.73, blue: 0.30)                  // #F5BA4D
+    static let red = Color(red: 0.94, green: 0.44, blue: 0.46)                    // #F07075
+    static let indigo = Color(red: 0.64, green: 0.58, blue: 0.98)                 // #A394FA
 
-    // Text hierarchy
-    static let textPrimary = Color.white.opacity(0.94)
-    static let textSecondary = Color.white.opacity(0.66)
-    static let textTertiary = Color.white.opacity(0.42)
+    // Google Dark Theme text hierarchy
+    static let textPrimary = Color(red: 0.925, green: 0.933, blue: 0.949)         // #ECEEF2
+    static let textSecondary = Color(red: 0.604, green: 0.627, blue: 0.651)       // #9AA0A6
+    static let textTertiary = Color(red: 0.427, green: 0.451, blue: 0.490)        // #6D737D
 
     static func specularStroke(
         tint: Color = .white,
-        topOpacity: Double = 0.16,
-        bottomOpacity: Double = 0.04
+        topOpacity: Double = 0.12,
+        bottomOpacity: Double = 0.07
     ) -> LinearGradient {
         LinearGradient(
             colors: [tint.opacity(topOpacity), tint.opacity(bottomOpacity)],
@@ -53,33 +59,21 @@ enum DeskTheme {
     }
 }
 
+/// Crisp flat Antigravity surface container (replaces flashy glassmorphism while preserving API compatibility).
 struct DeskGlassCardModifier: ViewModifier {
-    var cornerRadius: CGFloat = 12
+    var cornerRadius: CGFloat = 10
     var tint: Color = .clear
     var borderTint: Color = .white
 
     func body(content: Content) -> some View {
         content.background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            tint == .clear ? DeskTheme.cardFill : tint.opacity(0.13),
-                            DeskTheme.cardFill
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(tint == .clear ? DeskTheme.cardFill : tint.opacity(0.085))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .stroke(
-                            DeskTheme.specularStroke(
-                                tint: borderTint,
-                                topOpacity: borderTint == .white ? 0.14 : 0.36,
-                                bottomOpacity: borderTint == .white ? 0.04 : 0.12
-                            ),
-                            lineWidth: 0.75
+                            borderTint == .white ? DeskTheme.borderSubtle : borderTint.opacity(0.28),
+                            lineWidth: 0.8
                         )
                 )
         )
@@ -87,7 +81,7 @@ struct DeskGlassCardModifier: ViewModifier {
 }
 
 extension View {
-    func deskGlassCard(cornerRadius: CGFloat = 12, tint: Color = .clear, borderTint: Color = .white) -> some View {
+    func deskGlassCard(cornerRadius: CGFloat = 10, tint: Color = .clear, borderTint: Color = .white) -> some View {
         modifier(DeskGlassCardModifier(cornerRadius: cornerRadius, tint: tint, borderTint: borderTint))
     }
 }
@@ -103,6 +97,18 @@ struct BrandLogoView: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
+            } else if brand == .codex {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .fill(brand.accentColor.opacity(0.18))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                                .stroke(brand.accentColor.opacity(0.55), lineWidth: 0.9)
+                        )
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: size * 0.46, weight: .bold))
+                        .foregroundStyle(brand.accentColor)
+                }
             } else {
                 Image(systemName: brand == .gemini ? "sparkle" : "sun.max.fill")
                     .font(.system(size: size * 0.8, weight: .semibold))
@@ -114,7 +120,7 @@ struct BrandLogoView: View {
     }
 }
 
-/// Reusable dark-glass popover option row for Model / Effort / Mode / Workspace pickers.
+/// Clean Antigravity flat menu row for Model / Effort / Mode / Workspace popovers.
 struct PopoverOptionRow<Leading: View>: View {
     let title: String
     var subtitle: String? = nil
@@ -145,9 +151,9 @@ struct PopoverOptionRow<Leading: View>: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 leading
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(title)
-                        .font(.system(size: 12.2, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 12.2, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(DeskTheme.textPrimary)
                         .lineLimit(1)
                     if let subtitle, !subtitle.isEmpty {
@@ -160,19 +166,19 @@ struct PopoverOptionRow<Leading: View>: View {
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(accentColor)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
                         isSelected
-                            ? accentColor.opacity(0.16)
-                            : (isHovered ? Color.white.opacity(0.08) : Color.clear)
+                            ? DeskTheme.surfaceSelected
+                            : (isHovered ? DeskTheme.surfaceHover : Color.clear)
                     )
             )
             .contentShape(Rectangle())

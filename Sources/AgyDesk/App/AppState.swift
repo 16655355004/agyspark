@@ -12,9 +12,31 @@ enum EngineConnectionState: Equatable {
     case error(String)
 }
 
+struct WorkspaceTab: Identifiable, Equatable {
+    let id: UUID
+    var title: String
+    var provider: AgentProvider
+    var agySessionId: String?
+    var codexThreadId: String?
+    var claudeSessionId: String?
+    var messages: [ChatMessage]
+    var draftText: String
+    var attachments: [ChatAttachment]
+    var collabConfig: CollabConfig
+    var workingDirectory: URL
+    var contextUsage: ContextUsage?
+
+    var effectiveBrand: AIBrand {
+        if collabConfig.isEnabled {
+            return collabConfig.director.brand
+        }
+        return provider.defaultBrand
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
-    // MARK: - Environment & Connection
+    // MARK: - Environment & Multi-Engine Connection
     @Published private(set) var agyBinaryPath: String?
     @Published private(set) var agyVersion: String = ""
     @Published private(set) var connectionState: EngineConnectionState = .checking
@@ -23,7 +45,44 @@ final class AppState: ObservableObject {
     @Published private(set) var installProgressText: String = ""
     @Published private(set) var installErrorMessage: String?
 
+    @Published var activeProvider: AgentProvider = .agy
+    @Published private(set) var codexStatus = ExternalCLIStatus()
+    @Published private(set) var claudeCodeStatus = ExternalCLIStatus()
+    @Published var selectedCodexModel: String = "default"
+    @Published var selectedClaudeCodeModel: String = "default"
+    @Published private(set) var activeCodexThreadId: String?
+    @Published private(set) var activeClaudeSessionId: String?
+
+    static let codexModelChoices: [(value: String, name: String, desc: String)] = [
+        ("default", "Codex 默认模型", "跟随 ~/.codex/config.toml 配置"),
+        ("gpt-5.4", "GPT-5.4", "旗舰综合推理与代码生成"),
+        ("gpt-5.3-codex", "GPT-5.3 Codex", "专为工程编码与重构优化"),
+        ("o3", "o3", "高深度复杂推理模型")
+    ]
+
+    static let claudeCodeModelChoices: [(value: String, name: String, desc: String)] = [
+        ("default", "Claude Code 默认", "跟随 Claude CLI 默认配置"),
+        ("sonnet", "Claude Sonnet", "速度与编程质量均衡"),
+        ("opus", "Claude Opus", "最强架构与复杂推理"),
+        ("haiku", "Claude Haiku", "轻量极速响应")
+    ]
+
+    // MARK: - Multi-Agent Collaboration (联动编排)
+    @Published var collabConfig: CollabConfig {
+        didSet {
+            persistCollabConfig()
+            syncCurrentTabMeta()
+        }
+    }
+    @Published var showCollabPopover: Bool = false
+    @Published private(set) var collabPhaseLabel: String = ""
+
+    // MARK: - Multi-Tab Workspace Sessions
+    @Published private(set) var tabs: [WorkspaceTab] = []
+    @Published private(set) var activeTabId: UUID
+
     // MARK: - Workspace & Sessions
+    @Published var isSidebarVisible: Bool = true
     @Published var workingDirectory: URL
     @Published private(set) var recentWorkspaces: [URL] = []
     @Published private(set) var sessions: [ACPSessionSummary] = []
@@ -31,6 +90,15 @@ final class AppState: ObservableObject {
     @Published private(set) var isLoadingSessions: Bool = false
     @Published private(set) var isSwitchingSession: Bool = false
     @Published var sidebarSearchText: String = ""
+
+    // MARK: - Git Diff Inspector, Checkpoints & @file Index
+    @Published var showDiffInspector: Bool = false
+    @Published private(set) var gitStatus: GitWorkspaceStatus = .empty
+    @Published private(set) var gitDiffText: String = ""
+    @Published private(set) var selectedDiffFilePath: String? = nil
+    @Published private(set) var isRefreshingGit: Bool = false
+    @Published private(set) var checkpoints: [GitCheckpoint] = []
+    @Published private(set) var workspaceFiles: [WorkspaceFileEntry] = []
 
     // MARK: - ACP Controls (Model / Thinking Depth / Mode / Sandbox)
     @Published private(set) var configOptions: [ACPConfigOption] = []
@@ -55,6 +123,9 @@ final class AppState: ObservableObject {
     @Published private(set) var isRefreshingUsage: Bool = false
     @Published var focusSlashTrigger: Int = 0
 
+    // MARK: - Native Auto-Updater (NotchIsland architecture)
+    let updater = AppUpdaterService()
+
     // MARK: - NotchIsland Bridge
     @Published var notchSyncEnabled: Bool {
         didSet {
@@ -66,6 +137,8 @@ final class AppState: ObservableObject {
 
     // MARK: - Private Services & Stream Coalescing
     private let acpClient = ACPClient()
+    private let codexClient = CodexCLIClient()
+    private let claudeCodeClient = ClaudeCodeCLIClient()
     private let notchBridge = NotchIslandBridge()
 
     private var activeAssistantMessageID: UUID?
@@ -87,9 +160,12 @@ final class AppState: ObservableObject {
     private let recentWorkspacesKey = "com.dwh.AgyDesk.recentWorkspaces"
     private let sandboxKey = "com.dwh.AgyDesk.sandboxEnabled"
     private let notchSyncKey = "com.dwh.AgyDesk.notchSyncEnabled"
+    private let collabConfigKey = "com.dwh.AgyDesk.collabConfig"
 
     init() {
-        self.workingDirectory = URL(fileURLWithPath: NSHomeDirectory())
+        let initialDir = URL(fileURLWithPath: NSHomeDirectory())
+        self.workingDirectory = initialDir
+
         if UserDefaults.standard.object(forKey: sandboxKey) == nil {
             self.sandboxEnabled = true
         } else {
@@ -100,7 +176,37 @@ final class AppState: ObservableObject {
         } else {
             self.notchSyncEnabled = UserDefaults.standard.bool(forKey: notchSyncKey)
         }
+
+        if let savedCollabData = UserDefaults.standard.data(forKey: collabConfigKey),
+           let decoded = try? JSONDecoder().decode(CollabConfig.self, from: savedCollabData) {
+            self.collabConfig = decoded
+        } else {
+            self.collabConfig = CollabConfig()
+        }
+
+        let firstTabId = UUID()
+        self.activeTabId = firstTabId
+        self.tabs = [
+            WorkspaceTab(
+                id: firstTabId,
+                title: "新对话",
+                provider: .agy,
+                agySessionId: nil,
+                codexThreadId: nil,
+                claudeSessionId: nil,
+                messages: [],
+                draftText: "",
+                attachments: [],
+                collabConfig: self.collabConfig,
+                workingDirectory: initialDir,
+                contextUsage: nil
+            )
+        ]
+
         loadRecentWorkspaces()
+        if !self.tabs.isEmpty {
+            self.tabs[0].workingDirectory = self.workingDirectory
+        }
     }
 
     // MARK: - Computed Properties
@@ -118,25 +224,102 @@ final class AppState: ObservableObject {
     }
 
     var currentModelDisplayName: String {
-        if let opt = modelOption,
-           let match = opt.options.first(where: { $0.value == opt.currentValue }) {
-            return match.name
+        switch activeProvider {
+        case .agy:
+            if let opt = modelOption,
+               let match = opt.options.first(where: { $0.value == opt.currentValue }) {
+                return match.name
+            }
+            return modelOption?.currentValue ?? "Gemini"
+        case .codex:
+            if let match = Self.codexModelChoices.first(where: { $0.value == selectedCodexModel }) {
+                return match.name
+            }
+            return selectedCodexModel
+        case .claudeCode:
+            if let match = Self.claudeCodeModelChoices.first(where: { $0.value == selectedClaudeCodeModel }) {
+                return match.name
+            }
+            return selectedClaudeCodeModel
         }
-        return modelOption?.currentValue ?? "Gemini"
     }
 
     var currentModelValue: String {
-        modelOption?.currentValue ?? "gemini"
+        switch activeProvider {
+        case .agy: return modelOption?.currentValue ?? "gemini"
+        case .codex: return selectedCodexModel == "default" ? "codex" : selectedCodexModel
+        case .claudeCode: return selectedClaudeCodeModel == "default" ? "claude-code" : selectedClaudeCodeModel
+        }
     }
 
     var currentBrand: AIBrand {
-        AIBrand.resolve(modelName: currentModelValue)
+        if collabConfig.isEnabled {
+            return collabConfig.director.brand
+        }
+        switch activeProvider {
+        case .agy:
+            return AIBrand.resolve(modelName: currentModelValue)
+        case .codex:
+            return .codex
+        case .claudeCode:
+            return .claude
+        }
     }
 
     var currentWorkspaceDisplayName: String {
         let home = NSHomeDirectory()
         if workingDirectory.path == home { return "~" }
         return workingDirectory.lastPathComponent
+    }
+
+    var isComposerReady: Bool {
+        if collabConfig.isEnabled {
+            return isAgentChoiceAvailable(collabConfig.director) && isAgentChoiceAvailable(collabConfig.worker)
+        }
+        switch activeProvider {
+        case .agy: return connectionState == .ready
+        case .codex: return codexStatus.isAvailable
+        case .claudeCode: return claudeCodeStatus.isAvailable
+        }
+    }
+
+    var shouldShowMainChatWorkspace: Bool {
+        if activeProvider == .codex && codexStatus.isAvailable { return true }
+        if activeProvider == .claudeCode && claudeCodeStatus.isAvailable { return true }
+        switch connectionState {
+        case .checking, .connecting, .ready: return true
+        case .missingCli, .needsLogin, .error: return false
+        }
+    }
+
+    func isProviderAvailable(_ provider: AgentProvider) -> Bool {
+        switch provider {
+        case .agy: return connectionState == .ready
+        case .codex: return codexStatus.isAvailable
+        case .claudeCode: return claudeCodeStatus.isAvailable
+        }
+    }
+
+    func isAgentChoiceAvailable(_ choice: CollabAgentChoice) -> Bool {
+        switch choice {
+        case .agyGemini, .agyClaude:
+            return connectionState == .ready
+        case .codex:
+            return codexStatus.isAvailable
+        case .claudeCode:
+            return claudeCodeStatus.isAvailable
+        }
+    }
+
+    func unavailableReason(for choice: CollabAgentChoice) -> String? {
+        switch choice {
+        case .agyGemini, .agyClaude:
+            return connectionState == .ready ? nil : "需要 agy 引擎就绪"
+        case .codex:
+            return codexStatus.isAvailable ? nil : "未检测到 codex CLI"
+        case .claudeCode:
+            return claudeCodeStatus.isAvailable ? nil : "未检测到 claude CLI"
+        }
     }
 
     var filteredSessions: [ACPSessionSummary] {
@@ -165,14 +348,60 @@ final class AppState: ObservableObject {
     func bootstrap() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        updater.onBeforeRelaunchTerminate = { [weak self] in
+            self?.shutdownSync()
+        }
+        updater.start()
         Task {
             await notchBridge.setEnabled(notchSyncEnabled)
             self.isNotchIslandDetected = await notchBridge.isNotchIslandDetected
+
+            // Probe Codex & Claude Code CLIs + Git & workspace files in parallel
+            Task { [weak self = self] in
+                await self?.refreshExternalCLIs()
+            }
+            Task { [weak self = self] in
+                await self?.refreshGitAndFiles()
+            }
+
             await connectAndInitialize(restoreSessionId: nil)
         }
     }
 
+    func refreshExternalCLIs() async {
+        async let codexFound: ExternalCLIStatus = {
+            if let path = ExternalCLIDiscovery.locateBinary(named: "codex") {
+                let ver = await ExternalCLIDiscovery.checkVersion(binaryPath: path)
+                return ExternalCLIStatus(binaryPath: path, version: ver)
+            }
+            return ExternalCLIStatus()
+        }()
+        async let claudeFound: ExternalCLIStatus = {
+            if let path = ExternalCLIDiscovery.locateBinary(named: "claude") {
+                let ver = await ExternalCLIDiscovery.checkVersion(binaryPath: path)
+                return ExternalCLIStatus(binaryPath: path, version: ver)
+            }
+            return ExternalCLIStatus()
+        }()
+
+        let (cStatus, clStatus) = await (codexFound, claudeFound)
+        self.codexStatus = cStatus
+        self.claudeCodeStatus = clStatus
+
+        // If saved worker is unavailable, auto-fallback to an available choice cleanly
+        if !isAgentChoiceAvailable(collabConfig.worker) {
+            if cStatus.isAvailable {
+                collabConfig.worker = .codex
+            } else if clStatus.isAvailable {
+                collabConfig.worker = .claudeCode
+            } else {
+                collabConfig.worker = (collabConfig.director == .agyGemini) ? .agyClaude : .agyGemini
+            }
+        }
+    }
+
     func shutdownSync() {
+        updater.stop()
         activeTurnTask?.cancel()
         flushTask?.cancel()
         ProcessSupervisor.shared.terminateAllSync()
@@ -180,6 +409,7 @@ final class AppState: ObservableObject {
 
     func reconnect() {
         Task {
+            await refreshExternalCLIs()
             await connectAndInitialize(restoreSessionId: activeSessionId)
         }
     }
@@ -197,7 +427,6 @@ final class AppState: ObservableObject {
         connectionState = .connecting
         liveStatusText = "正在启动 AGYSpark 引擎…"
 
-        // Run version check in parallel so it never blocks engine startup
         Task { [weak self] in
             if let ver = await AgyCLIService.checkVersion(agyPath: agyPath) {
                 self?.agyVersion = ver
@@ -211,7 +440,6 @@ final class AppState: ObservableObject {
         }
 
         do {
-            // Fast-fail first attempt (6s) if cold daemon stalls, then immediately retry (15s)
             do {
                 _ = try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 6)
             } catch {
@@ -220,7 +448,6 @@ final class AppState: ObservableObject {
                 _ = try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 15)
             }
 
-            // Load session history & quota in background so chat becomes ready immediately
             Task { [weak self] in
                 await self?.refreshSessionsList()
             }
@@ -262,6 +489,252 @@ final class AppState: ObservableObject {
             } else {
                 connectionState = .error(msg)
             }
+        }
+    }
+
+    // MARK: - Provider & Collaboration Switching
+
+    func selectProvider(_ provider: AgentProvider) {
+        guard !isStreaming else { return }
+        activeProvider = provider
+        if provider == .codex && !codexStatus.isAvailable {
+            liveStatusText = "未检测到 codex CLI，请确认已安装"
+        } else if provider == .claudeCode && !claudeCodeStatus.isAvailable {
+            liveStatusText = "未检测到 claude CLI，可通过 npm i -g @anthropic-ai/claude-code 安装"
+        } else {
+            liveStatusText = "已切换主引擎：\(provider.displayName)"
+        }
+        syncCurrentTabMeta()
+    }
+
+    func cycleProvider() {
+        let available = AgentProvider.allCases.filter { isProviderAvailable($0) }
+        guard available.count > 1 else {
+            liveStatusText = "当前仅检测到一个可用引擎"
+            return
+        }
+        let idx = available.firstIndex(of: activeProvider) ?? -1
+        let next = available[(idx + 1) % available.count]
+        selectProvider(next)
+    }
+
+    func toggleCollabMode() {
+        collabConfig.isEnabled.toggle()
+        if collabConfig.isEnabled {
+            liveStatusText = "已开启多引擎联动：\(collabConfig.director.shortName) ⇄ \(collabConfig.worker.shortName)"
+        } else {
+            liveStatusText = "已关闭多引擎联动，回到单引擎模式"
+        }
+    }
+
+    func swapCollabRoles() {
+        collabConfig.swapRoles()
+        liveStatusText = "已互换角色：主控/审查 \(collabConfig.director.shortName) → 执行 \(collabConfig.worker.shortName)"
+    }
+
+    private func persistCollabConfig() {
+        if let data = try? JSONEncoder().encode(collabConfig) {
+            UserDefaults.standard.set(data, forKey: collabConfigKey)
+        }
+    }
+
+    // MARK: - Multi-Tab Management
+
+    func addNewTab(provider: AgentProvider? = nil) {
+        guard !isStreaming else {
+            liveStatusText = "请等待当前任务完成或停止后再新建标签页"
+            return
+        }
+        saveActiveTabSnapshot()
+
+        let newId = UUID()
+        let chosenProvider = provider ?? activeProvider
+        let tab = WorkspaceTab(
+            id: newId,
+            title: "新对话",
+            provider: chosenProvider,
+            agySessionId: nil,
+            codexThreadId: nil,
+            claudeSessionId: nil,
+            messages: [],
+            draftText: "",
+            attachments: [],
+            collabConfig: collabConfig,
+            workingDirectory: workingDirectory,
+            contextUsage: nil
+        )
+        tabs.append(tab)
+        activeTabId = newId
+
+        activeProvider = chosenProvider
+        messages = []
+        draftText = ""
+        attachments = []
+        activeCodexThreadId = nil
+        activeClaudeSessionId = nil
+        contextUsage = nil
+        pendingPermission = nil
+
+        if chosenProvider == .agy && connectionState == .ready {
+            Task {
+                try? await createFreshSession(cwd: workingDirectory.path)
+                saveActiveTabSnapshot()
+            }
+        }
+    }
+
+    func selectTab(_ tabId: UUID) {
+        guard tabId != activeTabId, !isStreaming else { return }
+        guard let target = tabs.first(where: { $0.id == tabId }) else { return }
+
+        saveActiveTabSnapshot()
+        activeTabId = tabId
+
+        activeProvider = target.provider
+        messages = target.messages
+        draftText = target.draftText
+        attachments = target.attachments
+        collabConfig = target.collabConfig
+        activeCodexThreadId = target.codexThreadId
+        activeClaudeSessionId = target.claudeSessionId
+        contextUsage = target.contextUsage
+        pendingPermission = nil
+
+        if target.workingDirectory != workingDirectory {
+            selectWorkingDirectorySilently(target.workingDirectory)
+            Task { await refreshGitAndFiles() }
+        }
+
+        if let sid = target.agySessionId, !sid.isEmpty, sid != activeSessionId, connectionState == .ready {
+            activeSessionId = sid
+            Task {
+                // Keep ACP server aligned with the tab's session silently if messages are already cached
+                if target.messages.isEmpty {
+                    try? await openExistingSession(sessionId: sid, cwd: target.workingDirectory.path)
+                }
+            }
+        } else if target.agySessionId == nil && target.provider == .agy && connectionState == .ready {
+            Task {
+                try? await createFreshSession(cwd: target.workingDirectory.path)
+                saveActiveTabSnapshot()
+            }
+        }
+    }
+
+    func closeTab(_ tabId: UUID) {
+        guard tabs.count > 1, !isStreaming else { return }
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let wasActive = (tabId == activeTabId)
+        tabs.remove(at: idx)
+        if wasActive {
+            let nextIdx = min(idx, tabs.count - 1)
+            let nextTab = tabs[nextIdx]
+            activeTabId = nextTab.id
+            activeProvider = nextTab.provider
+            messages = nextTab.messages
+            draftText = nextTab.draftText
+            attachments = nextTab.attachments
+            collabConfig = nextTab.collabConfig
+            activeCodexThreadId = nextTab.codexThreadId
+            activeClaudeSessionId = nextTab.claudeSessionId
+            contextUsage = nextTab.contextUsage
+            if nextTab.workingDirectory != workingDirectory {
+                selectWorkingDirectorySilently(nextTab.workingDirectory)
+                Task { await refreshGitAndFiles() }
+            }
+        }
+    }
+
+    private func saveActiveTabSnapshot() {
+        guard let idx = tabs.firstIndex(where: { $0.id == activeTabId }) else { return }
+        tabs[idx].title = activeSessionTitle
+        tabs[idx].provider = activeProvider
+        tabs[idx].agySessionId = activeSessionId
+        tabs[idx].codexThreadId = activeCodexThreadId
+        tabs[idx].claudeSessionId = activeClaudeSessionId
+        tabs[idx].messages = messages
+        tabs[idx].draftText = draftText
+        tabs[idx].attachments = attachments
+        tabs[idx].collabConfig = collabConfig
+        tabs[idx].workingDirectory = workingDirectory
+        tabs[idx].contextUsage = contextUsage
+    }
+
+    private func syncCurrentTabMeta() {
+        guard let idx = tabs.firstIndex(where: { $0.id == activeTabId }) else { return }
+        tabs[idx].title = activeSessionTitle
+        tabs[idx].provider = activeProvider
+        tabs[idx].collabConfig = collabConfig
+        tabs[idx].workingDirectory = workingDirectory
+    }
+
+    // MARK: - Git Diff, Checkpoints & Workspace File Index
+
+    func refreshGitAndFiles() async {
+        let cwd = workingDirectory.path
+        isRefreshingGit = true
+        defer { isRefreshingGit = false }
+
+        async let statusTask = GitWorkspaceService.fetchStatus(cwd: cwd)
+        async let filesTask = GitWorkspaceService.listWorkspaceFiles(cwd: cwd)
+
+        let (status, files) = await (statusTask, filesTask)
+        self.gitStatus = status
+        self.workspaceFiles = files
+
+        if showDiffInspector {
+            let targetFile = selectedDiffFilePath.flatMap { path in
+                status.changes.contains(where: { $0.path == path }) ? path : nil
+            }
+            self.selectedDiffFilePath = targetFile
+            self.gitDiffText = await GitWorkspaceService.fetchUnifiedDiff(cwd: cwd, filePath: targetFile)
+        }
+    }
+
+    func openDiffInspector(filePath: String? = nil) {
+        selectedDiffFilePath = filePath
+        showDiffInspector = true
+        Task {
+            await refreshGitAndFiles()
+            gitDiffText = await GitWorkspaceService.fetchUnifiedDiff(cwd: workingDirectory.path, filePath: selectedDiffFilePath)
+        }
+    }
+
+    func selectDiffFile(_ relativePath: String?) {
+        selectedDiffFilePath = relativePath
+        Task {
+            gitDiffText = await GitWorkspaceService.fetchUnifiedDiff(cwd: workingDirectory.path, filePath: relativePath)
+        }
+    }
+
+    func createManualCheckpoint(label: String? = nil) {
+        let title = label ?? "手动快照 \(Self.shortTimeString(Date()))"
+        Task {
+            if let cp = await GitWorkspaceService.createCheckpoint(cwd: workingDirectory.path, label: title) {
+                checkpoints.insert(cp, at: 0)
+                if checkpoints.count > 12 {
+                    checkpoints = Array(checkpoints.prefix(12))
+                }
+                liveStatusText = "已创建 Git 快照：\(cp.label)"
+            } else {
+                liveStatusText = "当前目录不是 Git 仓库，无法创建快照"
+            }
+        }
+    }
+
+    func revertGitFile(_ relativePath: String) {
+        Task {
+            let ok = await GitWorkspaceService.revertSingleFile(cwd: workingDirectory.path, relativePath: relativePath)
+            liveStatusText = ok ? "已撤销文件改动：\(relativePath)" : "撤销失败：\(relativePath)"
+            await refreshGitAndFiles()
+        }
+    }
+
+    func restoreCheckpoint(_ checkpoint: GitCheckpoint) {
+        Task {
+            let ok = await GitWorkspaceService.restoreCheckpoint(cwd: workingDirectory.path, checkpoint: checkpoint)
+            liveStatusText = ok ? "已回滚至快照：\(checkpoint.label)" : "回滚快照失败"
+            await refreshGitAndFiles()
         }
     }
 
@@ -319,8 +792,10 @@ final class AppState: ObservableObject {
             recentWorkspaces = Array(recentWorkspaces.prefix(8))
         }
         UserDefaults.standard.set(recentWorkspaces.map(\.path), forKey: recentWorkspacesKey)
+        syncCurrentTabMeta()
 
-        // If current session has no messages yet, re-create cleanly in the newly picked workspace
+        Task { await refreshGitAndFiles() }
+
         if messages.isEmpty && !isStreaming && connectionState == .ready {
             Task {
                 try? await createFreshSession(cwd: standardized.path)
@@ -340,12 +815,12 @@ final class AppState: ObservableObject {
         if let first = recentWorkspaces.first {
             workingDirectory = first
         } else {
-            let jisooURL = URL(fileURLWithPath: "/Users/dwh/jisoo")
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: jisooURL.path, isDirectory: &isDir), isDir.boolValue {
-                workingDirectory = jisooURL
-                recentWorkspaces = [jisooURL]
-            }
+            let cwd = fm.currentDirectoryPath
+            let candidate = (cwd != "/" && fm.fileExists(atPath: cwd))
+                ? URL(fileURLWithPath: cwd)
+                : URL(fileURLWithPath: NSHomeDirectory())
+            workingDirectory = candidate
+            recentWorkspaces = [candidate]
         }
     }
 
@@ -360,15 +835,25 @@ final class AppState: ObservableObject {
     }
 
     func startNewConversation() {
-        guard connectionState == .ready else { return }
         if isStreaming {
             stopGeneration()
         }
-        Task {
-            do {
-                try await createFreshSession(cwd: workingDirectory.path)
-            } catch {
-                liveStatusText = "新建对话失败：\(error.localizedDescription)"
+        activeCodexThreadId = nil
+        activeClaudeSessionId = nil
+        messages = []
+        contextUsage = nil
+        pendingPermission = nil
+        collabPhaseLabel = ""
+        syncCurrentTabMeta()
+
+        if connectionState == .ready {
+            Task {
+                do {
+                    try await createFreshSession(cwd: workingDirectory.path)
+                    saveActiveTabSnapshot()
+                } catch {
+                    liveStatusText = "新建对话失败：\(error.localizedDescription)"
+                }
             }
         }
     }
@@ -378,6 +863,9 @@ final class AppState: ObservableObject {
         if isStreaming {
             stopGeneration()
         }
+        activeProvider = .agy
+        activeCodexThreadId = nil
+        activeClaudeSessionId = nil
         Task {
             do {
                 let targetCwd: String
@@ -387,10 +875,12 @@ final class AppState: ObservableObject {
                    isDir.boolValue {
                     targetCwd = summary.cwd
                     selectWorkingDirectorySilently(URL(fileURLWithPath: summary.cwd))
+                    await refreshGitAndFiles()
                 } else {
                     targetCwd = workingDirectory.path
                 }
                 try await openExistingSession(sessionId: summary.sessionId, cwd: targetCwd)
+                saveActiveTabSnapshot()
             } catch {
                 messages.append(ChatMessage(role: .error, text: "加载历史会话失败：\(error.localizedDescription)"))
             }
@@ -459,7 +949,6 @@ final class AppState: ObservableObject {
         flushBufferedDeltasNow()
         applySessionInit(initRes)
 
-        // Finalize any replayed messages so none remain in streaming state
         for idx in messages.indices {
             messages[idx].isStreaming = false
             messages[idx].isThinkingActive = false
@@ -502,18 +991,22 @@ final class AppState: ObservableObject {
         if isStreaming {
             stopGeneration()
         }
-        let sidToRestore = messages.isEmpty ? nil : activeSessionId
-        Task {
-            await connectAndInitialize(restoreSessionId: sidToRestore)
+        if activeProvider == .agy && connectionState == .ready {
+            let sidToRestore = messages.isEmpty ? nil : activeSessionId
+            Task {
+                await connectAndInitialize(restoreSessionId: sidToRestore)
+            }
+        } else {
+            liveStatusText = enabled ? "已开启安全沙箱模式" : "已切换为标准终端模式"
         }
     }
 
-    // MARK: - Prompt Execution & Cancellation
+    // MARK: - Prompt Execution (Single-Engine & Multi-Agent Collab)
 
     func sendCurrentDraft() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isStreaming else { return }
-        guard connectionState == .ready else { return }
+        guard isComposerReady else { return }
 
         let outgoingAttachments = attachments
         draftText = ""
@@ -523,24 +1016,39 @@ final class AppState: ObservableObject {
     }
 
     func sendPrompt(text: String, attachments: [ChatAttachment] = []) {
-        guard let sid = activeSessionId, !isStreaming else { return }
+        guard !isStreaming else { return }
+
+        if collabConfig.isEnabled {
+            startCollabTurn(userPrompt: text, attachments: attachments)
+            return
+        }
+
+        switch activeProvider {
+        case .agy:
+            startAgySingleTurn(text: text, attachments: attachments)
+        case .codex:
+            startExternalSingleTurn(provider: .codex, text: text, attachments: attachments)
+        case .claudeCode:
+            startExternalSingleTurn(provider: .claudeCode, text: text, attachments: attachments)
+        }
+    }
+
+    private func startAgySingleTurn(text: String, attachments: [ChatAttachment]) {
+        guard let sid = activeSessionId, connectionState == .ready else { return }
 
         wasCanceledByUser = false
         pendingPermission = nil
         activeTurnStartedAt = Date().timeIntervalSince1970
 
-        let userMsg = ChatMessage(
-            role: .user,
-            text: text,
-            attachments: attachments,
-            timestamp: Date()
-        )
+        let userMsg = ChatMessage(role: .user, text: text, attachments: attachments, timestamp: Date())
         messages.append(userMsg)
+        syncCurrentTabMeta()
 
         let assistantMsg = ChatMessage(
             role: .assistant,
             text: "",
             modelName: currentModelDisplayName,
+            brandOverride: currentBrand,
             timestamp: Date(),
             isStreaming: true
         )
@@ -562,13 +1070,15 @@ final class AppState: ObservableObject {
         activeTurnTask?.cancel()
         activeTurnTask = Task { [weak self] in
             guard let self else { return }
+            let expandedPrompt = await self.expandSpecialMentions(in: text)
             do {
                 let result = try await self.acpClient.sendPrompt(
                     sessionId: sid,
-                    text: text,
+                    text: expandedPrompt,
                     attachments: attachments
                 )
                 self.finishTurn(result: result, userPrompt: text)
+                await self.refreshGitAndFiles()
             } catch is CancellationError {
                 self.finalizeCanceledTurn()
             } catch {
@@ -577,17 +1087,809 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func startExternalSingleTurn(provider: AgentProvider, text: String, attachments: [ChatAttachment]) {
+        wasCanceledByUser = false
+        pendingPermission = nil
+        activeTurnStartedAt = Date().timeIntervalSince1970
+
+        let userMsg = ChatMessage(role: .user, text: text, attachments: attachments, timestamp: Date())
+        messages.append(userMsg)
+        syncCurrentTabMeta()
+
+        let modelTitle = currentModelDisplayName
+        let brand = provider.defaultBrand
+        let assistantMsg = ChatMessage(
+            role: .assistant,
+            text: "",
+            modelName: modelTitle,
+            agentRoleBadge: provider.shortName,
+            brandOverride: brand,
+            timestamp: Date(),
+            isStreaming: true
+        )
+        messages.append(assistantMsg)
+        activeAssistantMessageID = assistantMsg.id
+        isStreaming = true
+        liveStatusText = "\(provider.shortName) 正在执行…"
+
+        syncToNotchIsland(
+            status: .running,
+            focus: "\(provider.shortName) 执行中…",
+            lastTool: "",
+            lastError: "",
+            alertKind: nil,
+            alertTitle: nil,
+            alertSubtitle: nil
+        )
+
+        activeTurnTask?.cancel()
+        activeTurnTask = Task { [weak self] in
+            guard let self else { return }
+            let expandedPrompt = await self.expandSpecialMentions(in: text)
+            do {
+                let extRes = try await self.executeExternalEngine(
+                    provider: provider,
+                    prompt: expandedPrompt,
+                    attachments: attachments,
+                    readOnlyHint: false
+                )
+                if extRes.wasCanceled || self.wasCanceledByUser {
+                    self.finalizeCanceledTurn()
+                } else {
+                    let acpResult = ACPPromptResult(stopReason: "end_turn", usage: extRes.usage)
+                    self.finishTurn(result: acpResult, userPrompt: text)
+                    await self.refreshGitAndFiles()
+                }
+            } catch is CancellationError {
+                self.finalizeCanceledTurn()
+            } catch {
+                self.finalizeErrorTurn(error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Multi-Agent Collaboration Orchestrator (联动执行闭环)
+
+    private func startCollabTurn(userPrompt: String, attachments: [ChatAttachment]) {
+        let cfg = collabConfig
+        guard isAgentChoiceAvailable(cfg.director), isAgentChoiceAvailable(cfg.worker) else {
+            messages.append(ChatMessage(
+                role: .error,
+                text: "协作引擎尚未就绪，请检查 \(cfg.director.displayName) 与 \(cfg.worker.displayName) 的 CLI 状态。"
+            ))
+            return
+        }
+
+        wasCanceledByUser = false
+        pendingPermission = nil
+        activeTurnStartedAt = Date().timeIntervalSince1970
+        isStreaming = true
+
+        let userMsg = ChatMessage(role: .user, text: userPrompt, attachments: attachments, timestamp: Date())
+        messages.append(userMsg)
+        syncCurrentTabMeta()
+
+        activeTurnTask?.cancel()
+        activeTurnTask = Task { [weak self] in
+            guard let self else { return }
+            let expandedPrompt = await self.expandSpecialMentions(in: userPrompt)
+
+            // Auto-create non-destructive Git Checkpoint before collaborative edits
+            if cfg.mode != .dualDebate,
+               let cp = await GitWorkspaceService.createCheckpoint(cwd: self.workingDirectory.path, label: "联动前快照 · \(String(userPrompt.prefix(20)))") {
+                self.checkpoints.insert(cp, at: 0)
+                if self.checkpoints.count > 12 {
+                    self.checkpoints = Array(self.checkpoints.prefix(12))
+                }
+            }
+
+            do {
+                switch cfg.mode {
+                case .planExecuteReview:
+                    try await self.runPlanExecuteReviewLoop(
+                        userPrompt: expandedPrompt,
+                        attachments: attachments,
+                        cfg: cfg
+                    )
+                case .executeThenReview:
+                    try await self.runExecuteThenReviewLoop(
+                        userPrompt: expandedPrompt,
+                        attachments: attachments,
+                        cfg: cfg
+                    )
+                case .dualDebate:
+                    try await self.runDualDebateWorkflow(
+                        userPrompt: expandedPrompt,
+                        attachments: attachments,
+                        cfg: cfg
+                    )
+                }
+
+                if self.wasCanceledByUser {
+                    self.finalizeCollabCanceled()
+                } else {
+                    self.finalizeCollabSuccess(userPrompt: userPrompt, cfg: cfg)
+                }
+                await self.refreshGitAndFiles()
+            } catch is CancellationError {
+                self.finalizeCollabCanceled()
+            } catch {
+                self.finalizeErrorTurn("多引擎联动中断：\(error.localizedDescription)")
+                self.collabPhaseLabel = ""
+            }
+        }
+    }
+
+    private func runPlanExecuteReviewLoop(
+        userPrompt: String,
+        attachments: [ChatAttachment],
+        cfg: CollabConfig
+    ) async throws {
+        // Stage 1: Director plans & delegates (read-only)
+        collabPhaseLabel = "1/3 \(cfg.director.shortName) 规划派单"
+        let planPrompt = CollabPrompts.directorPlanPrompt(
+            userRequest: userPrompt,
+            workerName: cfg.worker.displayName,
+            cwd: workingDirectory.path
+        )
+        let planText = try await runAgentStep(
+            choice: cfg.director,
+            roleBadge: "架构总监 · 规划派单",
+            prompt: planPrompt,
+            attachments: attachments,
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: cfg.director,
+            to: cfg.worker,
+            stageTitle: "派发技术方案 → 动手实现",
+            detail: "\(cfg.director.shortName) 已完成需求拆解，现交由 \(cfg.worker.shortName) 在工作区编码落地",
+            verdict: .info
+        )
+
+        // Stage 2: Worker executes
+        collabPhaseLabel = "2/3 \(cfg.worker.shortName) 编码执行"
+        let execPrompt = CollabPrompts.workerExecutePrompt(
+            userRequest: userPrompt,
+            directorPlan: planText,
+            directorName: cfg.director.displayName
+        )
+        let latestWorkerReport = try await runAgentStep(
+            choice: cfg.worker,
+            roleBadge: "主力开发 · 编码执行",
+            prompt: execPrompt,
+            attachments: [],
+            readOnlyHint: false
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        // Stage 3: Diff Review & Optional Auto-Fix Loop
+        try await runReviewAndFixLoop(
+            userPrompt: userPrompt,
+            initialWorkerReport: latestWorkerReport,
+            cfg: cfg
+        )
+    }
+
+    private func runExecuteThenReviewLoop(
+        userPrompt: String,
+        attachments: [ChatAttachment],
+        cfg: CollabConfig
+    ) async throws {
+        collabPhaseLabel = "1/2 \(cfg.worker.shortName) 编码执行"
+        let workerReport = try await runAgentStep(
+            choice: cfg.worker,
+            roleBadge: "主力开发 · 直接执行",
+            prompt: userPrompt,
+            attachments: attachments,
+            readOnlyHint: false
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        try await runReviewAndFixLoop(
+            userPrompt: userPrompt,
+            initialWorkerReport: workerReport,
+            cfg: cfg
+        )
+    }
+
+    private func runReviewAndFixLoop(
+        userPrompt: String,
+        initialWorkerReport: String,
+        cfg: CollabConfig
+    ) async throws {
+        var workerReport = initialWorkerReport
+        let rounds = max(1, min(5, cfg.maxReviewRounds))
+
+        for round in 1...rounds {
+            if wasCanceledByUser { throw CancellationError() }
+
+            let diff = await GitWorkspaceService.fetchUnifiedDiff(cwd: workingDirectory.path, maxChars: 42_000)
+            let diffHint = diff.isEmpty ? "无 Git Diff，审查汇报内容" : "已自动捕获 \(diff.count) 字符 Git Diff"
+
+            appendHandoffCard(
+                from: cfg.worker,
+                to: cfg.director,
+                stageTitle: "送审第 \(round)/\(rounds) 轮",
+                detail: "\(cfg.worker.shortName) 执行完毕（\(diffHint)），交由 \(cfg.director.shortName) 严格审查",
+                verdict: .info
+            )
+
+            collabPhaseLabel = "审查中 (\(round)/\(rounds)) · \(cfg.director.shortName)"
+            let reviewPrompt = CollabPrompts.reviewerDiffPrompt(
+                userRequest: userPrompt,
+                workerName: cfg.worker.displayName,
+                workerSummary: workerReport,
+                gitDiff: diff,
+                round: round,
+                maxRounds: rounds
+            )
+            let reviewText = try await runAgentStep(
+                choice: cfg.director,
+                roleBadge: "首席审查官 · 第 \(round)/\(rounds) 轮",
+                prompt: reviewPrompt,
+                attachments: [],
+                readOnlyHint: true
+            )
+            if wasCanceledByUser { throw CancellationError() }
+
+            let verdict = CollabPrompts.parseVerdict(from: reviewText)
+            if verdict == .approved {
+                appendHandoffCard(
+                    from: cfg.director,
+                    to: cfg.worker,
+                    stageTitle: "审查通过 (APPROVE)",
+                    detail: "\(cfg.director.shortName) 验收通过，本轮联动任务完成！",
+                    verdict: .approved
+                )
+                return
+            }
+
+            if !cfg.autoFixOnReject || round == rounds {
+                appendHandoffCard(
+                    from: cfg.director,
+                    to: cfg.worker,
+                    stageTitle: "需关注修改意见 (REQUEST_CHANGES)",
+                    detail: round == rounds ? "已达到最大审查轮次 (\(rounds))，请人工确认或继续微调" : "自动返工已关闭，可随时人工接管",
+                    verdict: .changesRequested
+                )
+                return
+            }
+
+            // Automatically bounce back to Worker for fixes!
+            appendHandoffCard(
+                from: cfg.director,
+                to: cfg.worker,
+                stageTitle: "打回返工 → 第 \(round) 轮修复",
+                detail: "\(cfg.director.shortName) 发现待修复项，已自动派回 \(cfg.worker.shortName) 修正",
+                verdict: .changesRequested
+            )
+
+            collabPhaseLabel = "返工修复 (\(round)/\(rounds)) · \(cfg.worker.shortName)"
+            let fixPrompt = CollabPrompts.workerFixPrompt(
+                userRequest: userPrompt,
+                reviewFeedback: reviewText,
+                reviewerName: cfg.director.displayName,
+                round: round
+            )
+            workerReport = try await runAgentStep(
+                choice: cfg.worker,
+                roleBadge: "主力开发 · 第 \(round) 轮修复",
+                prompt: fixPrompt,
+                attachments: [],
+                readOnlyHint: false
+            )
+        }
+    }
+
+    private func runDualDebateWorkflow(
+        userPrompt: String,
+        attachments: [ChatAttachment],
+        cfg: CollabConfig
+    ) async throws {
+        collabPhaseLabel = "1/3 \(cfg.director.shortName) 独立分析"
+        let answerA = try await runAgentStep(
+            choice: cfg.director,
+            roleBadge: "专家 A · 独立方案",
+            prompt: userPrompt,
+            attachments: attachments,
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: cfg.director,
+            to: cfg.worker,
+            stageTitle: "独立第二意见",
+            detail: "现在邀请 \(cfg.worker.shortName) 独立思考同一问题，避免锚定偏差",
+            verdict: .info
+        )
+
+        collabPhaseLabel = "2/3 \(cfg.worker.shortName) 独立分析"
+        let answerB = try await runAgentStep(
+            choice: cfg.worker,
+            roleBadge: "专家 B · 独立方案",
+            prompt: userPrompt,
+            attachments: attachments,
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: cfg.worker,
+            to: cfg.director,
+            stageTitle: "交叉对比与最终裁决",
+            detail: "将两份独立方案交回 \(cfg.director.shortName) 融合定稿",
+            verdict: .info
+        )
+
+        collabPhaseLabel = "3/3 \(cfg.director.shortName) 综合裁决"
+        let synthPrompt = CollabPrompts.dualDebateSynthesisPrompt(
+            userRequest: userPrompt,
+            agentAName: cfg.director.displayName,
+            answerA: answerA,
+            agentBName: cfg.worker.displayName,
+            answerB: answerB
+        )
+        _ = try await runAgentStep(
+            choice: cfg.director,
+            roleBadge: "会诊裁决 · 综合方案",
+            prompt: synthPrompt,
+            attachments: [],
+            readOnlyHint: true
+        )
+    }
+
+    /// One-click Cross-Review of any single assistant reply using another available engine.
+    func crossReviewMessage(_ targetMessage: ChatMessage) {
+        guard !isStreaming, targetMessage.role == .assistant, !targetMessage.text.isEmpty else { return }
+
+        let sourceBrand = targetMessage.brandOverride ?? AIBrand.resolve(modelName: targetMessage.modelName)
+        let reviewer: CollabAgentChoice
+        if sourceBrand != .codex && codexStatus.isAvailable {
+            reviewer = .codex
+        } else if sourceBrand != .gemini && connectionState == .ready {
+            reviewer = .agyGemini
+        } else if sourceBrand != .claude && claudeCodeStatus.isAvailable {
+            reviewer = .claudeCode
+        } else if connectionState == .ready {
+            reviewer = (sourceBrand == .gemini) ? .agyClaude : .agyGemini
+        } else {
+            liveStatusText = "没有其他可用引擎执行交叉审查"
+            return
+        }
+
+        wasCanceledByUser = false
+        isStreaming = true
+        activeTurnStartedAt = Date().timeIntervalSince1970
+        collabPhaseLabel = "交叉审查 · \(reviewer.shortName)"
+
+        activeTurnTask?.cancel()
+        activeTurnTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let diff = await GitWorkspaceService.fetchUnifiedDiff(cwd: self.workingDirectory.path, maxChars: 32_000)
+                let prompt = CollabPrompts.crossReviewSingleTurnPrompt(
+                    sourceAgentName: targetMessage.modelName.isEmpty ? sourceBrand.displayName : targetMessage.modelName,
+                    sourceAnswer: targetMessage.text,
+                    gitDiff: diff
+                )
+                self.appendHandoffCard(
+                    fromLabel: targetMessage.modelName.isEmpty ? sourceBrand.displayName : targetMessage.modelName,
+                    fromBrand: sourceBrand,
+                    toLabel: reviewer.displayName,
+                    toBrand: reviewer.brand,
+                    stageTitle: "发起单轮交叉审查",
+                    detail: "将上一轮回答与当前 Git Diff 交给 \(reviewer.shortName) 独立复核",
+                    verdict: .info
+                )
+                _ = try await self.runAgentStep(
+                    choice: reviewer,
+                    roleBadge: "独立交叉审查 · \(reviewer.shortName)",
+                    prompt: prompt,
+                    attachments: [],
+                    readOnlyHint: true
+                )
+                self.isStreaming = false
+                self.collabPhaseLabel = ""
+                self.liveStatusText = "交叉审查完成"
+                self.activeTurnTask = nil
+                self.saveActiveTabSnapshot()
+            } catch is CancellationError {
+                self.finalizeCollabCanceled()
+            } catch {
+                self.finalizeErrorTurn("交叉审查失败：\(error.localizedDescription)")
+                self.collabPhaseLabel = ""
+            }
+        }
+    }
+
+    /// One-click Review Current Workspace Git Diff from Diff Inspector or `/review`.
+    func reviewCurrentGitDiff() {
+        guard !isStreaming else { return }
+        showDiffInspector = false
+
+        let reviewer: CollabAgentChoice
+        if isAgentChoiceAvailable(collabConfig.director) {
+            reviewer = collabConfig.director
+        } else if codexStatus.isAvailable {
+            reviewer = .codex
+        } else if connectionState == .ready {
+            reviewer = .agyGemini
+        } else if claudeCodeStatus.isAvailable {
+            reviewer = .claudeCode
+        } else {
+            liveStatusText = "没有可用的引擎执行代码审查"
+            return
+        }
+
+        wasCanceledByUser = false
+        isStreaming = true
+        activeTurnStartedAt = Date().timeIntervalSince1970
+        collabPhaseLabel = "Diff 审查 · \(reviewer.shortName)"
+
+        activeTurnTask?.cancel()
+        activeTurnTask = Task { [weak self] in
+            guard let self else { return }
+            let diff = await GitWorkspaceService.fetchUnifiedDiff(cwd: self.workingDirectory.path, maxChars: 48_000)
+            guard !diff.isEmpty else {
+                self.isStreaming = false
+                self.collabPhaseLabel = ""
+                self.liveStatusText = "当前工作区没有未提交的 Git 改动"
+                return
+            }
+
+            self.messages.append(ChatMessage(
+                role: .user,
+                text: "请审查当前工作区（分支 `\(self.gitStatus.branchName)`，共 \(self.gitStatus.changes.count) 个改动文件）的 Git Diff，指出潜在 Bug、并发风险与改进建议。"
+            ))
+
+            do {
+                let prompt = CollabPrompts.reviewerDiffPrompt(
+                    userRequest: "审查当前工作区所有未提交改动，检查潜在 Bug、安全与并发隐患并给出优化建议。",
+                    workerName: "当前工作区",
+                    workerSummary: "分支：\(self.gitStatus.branchName)，改动文件数：\(self.gitStatus.changes.count)",
+                    gitDiff: diff,
+                    round: 1,
+                    maxRounds: 1
+                )
+                _ = try await self.runAgentStep(
+                    choice: reviewer,
+                    roleBadge: "Diff 审查官 · \(reviewer.shortName)",
+                    prompt: prompt,
+                    attachments: [],
+                    readOnlyHint: true
+                )
+                self.isStreaming = false
+                self.collabPhaseLabel = ""
+                self.liveStatusText = "Diff 审查完成"
+                self.activeTurnTask = nil
+                self.saveActiveTabSnapshot()
+            } catch is CancellationError {
+                self.finalizeCollabCanceled()
+            } catch {
+                self.finalizeErrorTurn("Diff 审查失败：\(error.localizedDescription)")
+                self.collabPhaseLabel = ""
+            }
+        }
+    }
+
+    /// Executes a single streaming agent step for any `CollabAgentChoice` and returns its complete response text.
+    private func runAgentStep(
+        choice: CollabAgentChoice,
+        roleBadge: String,
+        prompt: String,
+        attachments: [ChatAttachment],
+        readOnlyHint: Bool
+    ) async throws -> String {
+        let msg = ChatMessage(
+            role: .assistant,
+            text: "",
+            modelName: choice.displayName,
+            agentRoleBadge: roleBadge,
+            brandOverride: choice.brand,
+            timestamp: Date(),
+            isStreaming: true
+        )
+        messages.append(msg)
+        activeAssistantMessageID = msg.id
+        liveStatusText = "\(roleBadge) 执行中…"
+
+        syncToNotchIsland(
+            status: .running,
+            focus: "\(collabPhaseLabel.isEmpty ? roleBadge : collabPhaseLabel)",
+            lastTool: choice.shortName,
+            lastError: "",
+            alertKind: nil,
+            alertTitle: nil,
+            alertSubtitle: nil
+        )
+
+        switch choice.provider {
+        case .agy:
+            guard let sid = activeSessionId, connectionState == .ready else {
+                throw ACPClientError.notRunning
+            }
+            // Temporarily select the matching Gemini or Claude model on AGY
+            let previousModel = modelOption?.currentValue
+            let previousMode = modeOption?.currentValue
+
+            if let modelOpt = modelOption {
+                let wantClaude = (choice == .agyClaude)
+                if let matched = modelOpt.options.first(where: {
+                    let b = AIBrand.resolve(modelName: $0.value)
+                    return wantClaude ? (b == .claude) : (b == .gemini)
+                }), matched.value != modelOpt.currentValue {
+                    if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modelOpt.id, value: matched.value),
+                       !updated.isEmpty {
+                        self.configOptions = updated
+                    }
+                    if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
+                        messages[idx].modelName = matched.name
+                    }
+                }
+            }
+            if readOnlyHint, let modeOpt = modeOption,
+               modeOpt.options.contains(where: { $0.value.lowercased() == "plan" }),
+               modeOpt.currentValue.lowercased() != "plan" {
+                if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modeOpt.id, value: "plan"),
+                   !updated.isEmpty {
+                    self.configOptions = updated
+                }
+            }
+
+            defer {
+                // Restore previous AGY mode/model after collab turn finishes cleanly
+                if let prevMode = previousMode, let modeOpt = modeOption, modeOpt.currentValue != prevMode {
+                    Task {
+                        if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modeOpt.id, value: prevMode),
+                           !updated.isEmpty {
+                            self.configOptions = updated
+                        }
+                    }
+                }
+                if let prevModel = previousModel, let modelOpt = modelOption, modelOpt.currentValue != prevModel {
+                    Task {
+                        if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modelOpt.id, value: prevModel),
+                           !updated.isEmpty {
+                            self.configOptions = updated
+                        }
+                    }
+                }
+            }
+
+            let res = try await acpClient.sendPrompt(sessionId: sid, text: prompt, attachments: attachments)
+            flushBufferedDeltasNow()
+            var captured = ""
+            if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
+                messages[idx].isStreaming = false
+                messages[idx].isThinkingActive = false
+                messages[idx].usage = res.usage
+                captured = messages[idx].text
+            }
+            activeAssistantMessageID = nil
+            return captured
+
+        case .codex, .claudeCode:
+            let extRes = try await executeExternalEngine(
+                provider: choice.provider,
+                prompt: prompt,
+                attachments: attachments,
+                readOnlyHint: readOnlyHint
+            )
+            flushBufferedDeltasNow()
+            if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
+                messages[idx].isStreaming = false
+                messages[idx].isThinkingActive = false
+                messages[idx].usage = extRes.usage
+                if messages[idx].text.isEmpty && !extRes.finalText.isEmpty {
+                    messages[idx].text = extRes.finalText
+                }
+            }
+            activeAssistantMessageID = nil
+            return extRes.finalText
+        }
+    }
+
+    private func executeExternalEngine(
+        provider: AgentProvider,
+        prompt: String,
+        attachments: [ChatAttachment],
+        readOnlyHint: Bool
+    ) async throws -> ExternalTurnResult {
+        let onEvent: @Sendable (ExternalTurnEvent) -> Void = { [weak self] ev in
+            Task { @MainActor [weak self] in
+                self?.handleExternalEvent(provider: provider, event: ev)
+            }
+        }
+
+        switch provider {
+        case .codex:
+            guard let bin = codexStatus.binaryPath else {
+                throw ExternalCLIError.binaryNotFound("codex")
+            }
+            let sandboxMode = readOnlyHint ? "read-only" : (sandboxEnabled ? "workspace-write" : "danger-full-access")
+            let res = try await codexClient.runTurn(
+                binaryPath: bin,
+                cwd: workingDirectory.path,
+                prompt: prompt,
+                resumeThreadId: activeCodexThreadId,
+                model: selectedCodexModel,
+                sandboxMode: sandboxMode,
+                attachments: attachments,
+                onEvent: onEvent
+            )
+            if let tid = res.sessionId, !tid.isEmpty {
+                activeCodexThreadId = tid
+            }
+            return res
+
+        case .claudeCode:
+            guard let bin = claudeCodeStatus.binaryPath else {
+                throw ExternalCLIError.binaryNotFound("claude")
+            }
+            let permMode = readOnlyHint ? "plan" : "acceptEdits"
+            let res = try await claudeCodeClient.runTurn(
+                binaryPath: bin,
+                cwd: workingDirectory.path,
+                prompt: prompt,
+                resumeSessionId: activeClaudeSessionId,
+                model: selectedClaudeCodeModel,
+                permissionMode: permMode,
+                attachments: attachments,
+                onEvent: onEvent
+            )
+            if let sid = res.sessionId, !sid.isEmpty {
+                activeClaudeSessionId = sid
+            }
+            return res
+
+        case .agy:
+            throw ExternalCLIError.executionFailed("Internal routing error")
+        }
+    }
+
+    private func handleExternalEvent(provider: AgentProvider, event: ExternalTurnEvent) {
+        switch event {
+        case .sessionEstablished(let id):
+            if provider == .codex { activeCodexThreadId = id }
+            if provider == .claudeCode { activeClaudeSessionId = id }
+
+        case .thoughtDelta(let text):
+            bufferedThoughtDelta += text
+            scheduleDeltaFlush()
+
+        case .textDelta(let text):
+            bufferedMessageDelta += text
+            scheduleDeltaFlush()
+
+        case .toolCall(let item):
+            flushBufferedDeltasNow()
+            upsertToolCall(item, isReplay: false)
+
+        case .fileChanged(let path, let isCreated):
+            guard let msgID = activeAssistantMessageID,
+                  let idx = messages.firstIndex(where: { $0.id == msgID }) else { return }
+            if let existingIdx = messages[idx].changedFiles.firstIndex(where: { $0.path == path }) {
+                messages[idx].changedFiles[existingIdx].editCount += 1
+            } else {
+                messages[idx].changedFiles.append(ChangedFileRecord(path: path, editCount: 1, isCreated: isCreated))
+            }
+
+        case .statusHint(let hint):
+            liveStatusText = hint
+        }
+    }
+
+    private func appendHandoffCard(
+        from: CollabAgentChoice,
+        to: CollabAgentChoice,
+        stageTitle: String,
+        detail: String,
+        verdict: ReviewVerdict?
+    ) {
+        appendHandoffCard(
+            fromLabel: from.shortName,
+            fromBrand: from.brand,
+            toLabel: to.shortName,
+            toBrand: to.brand,
+            stageTitle: stageTitle,
+            detail: detail,
+            verdict: verdict
+        )
+    }
+
+    private func appendHandoffCard(
+        fromLabel: String,
+        fromBrand: AIBrand,
+        toLabel: String,
+        toBrand: AIBrand,
+        stageTitle: String,
+        detail: String,
+        verdict: ReviewVerdict?
+    ) {
+        let info = AgentHandoffInfo(
+            fromLabel: fromLabel,
+            fromBrand: fromBrand,
+            toLabel: toLabel,
+            toBrand: toBrand,
+            stageTitle: stageTitle,
+            detail: detail,
+            verdict: verdict
+        )
+        messages.append(ChatMessage(role: .handoff, text: detail, handoff: info))
+    }
+
+    private func finalizeCollabSuccess(userPrompt: String, cfg: CollabConfig) {
+        flushBufferedDeltasNow()
+        isStreaming = false
+        pendingPermission = nil
+        activeTurnTask = nil
+        activeAssistantMessageID = nil
+        wasCanceledByUser = false
+        collabPhaseLabel = ""
+        liveStatusText = ""
+        saveActiveTabSnapshot()
+
+        syncToNotchIsland(
+            status: .completed,
+            focus: "多引擎联动已完成（\(cfg.director.shortName) ⇄ \(cfg.worker.shortName)）",
+            lastTool: "",
+            lastError: "",
+            alertKind: .success,
+            alertTitle: "AGYSpark 联动任务完成",
+            alertSubtitle: String(userPrompt.replacingOccurrences(of: "\n", with: " ").prefix(72))
+        )
+        Task {
+            await refreshSessionsList()
+            refreshUsageInBackground()
+        }
+    }
+
+    private func finalizeCollabCanceled() {
+        flushBufferedDeltasNow()
+        isStreaming = false
+        pendingPermission = nil
+        activeTurnTask = nil
+        wasCanceledByUser = false
+        collabPhaseLabel = ""
+        liveStatusText = "联动已停止"
+        if let msgID = activeAssistantMessageID,
+           let idx = messages.firstIndex(where: { $0.id == msgID }) {
+            messages[idx].isStreaming = false
+            messages[idx].isThinkingActive = false
+            if messages[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages[idx].text = "（已手动停止）"
+            }
+        }
+        activeAssistantMessageID = nil
+        saveActiveTabSnapshot()
+    }
+
+    /// Expands `@git-diff` tokens inline if the user inserted it from the `@` mention palette.
+    private func expandSpecialMentions(in rawPrompt: String) async -> String {
+        guard rawPrompt.contains("@git-diff") else { return rawPrompt }
+        let diff = await GitWorkspaceService.fetchUnifiedDiff(cwd: workingDirectory.path, maxChars: 36_000)
+        let block = diff.isEmpty
+            ? "\n[当前工作区无未提交 Git Diff]"
+            : "\n\n[当前工作区 Git Diff]\n```diff\n\(diff)\n```"
+        return rawPrompt.replacingOccurrences(of: "@git-diff", with: block)
+    }
+
     func stopGeneration() {
-        guard isStreaming, let sid = activeSessionId else { return }
+        guard isStreaming else { return }
         wasCanceledByUser = true
         pendingPermission = nil
         liveStatusText = "正在停止…"
 
-        Task {
-            await acpClient.cancelTurn(sessionId: sid)
+        if let sid = activeSessionId {
+            Task { await acpClient.cancelTurn(sessionId: sid) }
         }
+        Task { await codexClient.cancelCurrentRun() }
+        Task { await claudeCodeClient.cancelCurrentRun() }
 
-        // Guarantee responsive UI feedback even if server takes a moment to unwind
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard let self, self.isStreaming, self.wasCanceledByUser else { return }
@@ -661,7 +1963,7 @@ final class AppState: ObservableObject {
     // MARK: - Slash Command Actions
 
     func triggerSlashCommandPalette() {
-        guard connectionState == .ready else { return }
+        guard isComposerReady else { return }
         if !draftText.hasPrefix("/") {
             draftText = "/"
         }
@@ -669,11 +1971,26 @@ final class AppState: ObservableObject {
     }
 
     func cycleModel() {
-        guard let opt = modelOption, !opt.options.isEmpty else { return }
-        let idx = opt.options.firstIndex(where: { $0.value == opt.currentValue }) ?? -1
-        let next = opt.options[(idx + 1) % opt.options.count]
-        updateConfigOption(configId: opt.id, value: next.value)
-        liveStatusText = "已切换模型：\(next.name)"
+        switch activeProvider {
+        case .agy:
+            guard let opt = modelOption, !opt.options.isEmpty else { return }
+            let idx = opt.options.firstIndex(where: { $0.value == opt.currentValue }) ?? -1
+            let next = opt.options[(idx + 1) % opt.options.count]
+            updateConfigOption(configId: opt.id, value: next.value)
+            liveStatusText = "已切换模型：\(next.name)"
+        case .codex:
+            let choices = Self.codexModelChoices
+            let idx = choices.firstIndex(where: { $0.value == selectedCodexModel }) ?? -1
+            let next = choices[(idx + 1) % choices.count]
+            selectedCodexModel = next.value
+            liveStatusText = "已切换 Codex 模型：\(next.name)"
+        case .claudeCode:
+            let choices = Self.claudeCodeModelChoices
+            let idx = choices.firstIndex(where: { $0.value == selectedClaudeCodeModel }) ?? -1
+            let next = choices[(idx + 1) % choices.count]
+            selectedClaudeCodeModel = next.value
+            liveStatusText = "已切换 Claude Code 模型：\(next.name)"
+        }
     }
 
     func togglePlanMode() {
@@ -709,7 +2026,6 @@ final class AppState: ObservableObject {
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "agyspark" || scheme == "agydesk" else { return }
 
-        // Deduplicate identical URLs if both NSApplicationDelegate and SwiftUI .onOpenURL fire
         let now = Date()
         if lastHandledURLString == url.absoluteString,
            now.timeIntervalSince(lastHandledURLDate) < 0.5 {
@@ -762,7 +2078,7 @@ final class AppState: ObservableObject {
             applyIncomingConfigParams(model: query("model"), effort: query("effort"), mode: query("mode"))
             let sendFlag = query("send")?.lowercased()
             let shouldSend = (sendFlag == "1" || sendFlag == "true" || sendFlag == "yes")
-            if connectionState == .ready && !didChangeWorkspace {
+            if isComposerReady && !didChangeWorkspace {
                 draftText = prompt
                 if shouldSend && !isStreaming {
                     sendCurrentDraft()
@@ -871,6 +2187,7 @@ final class AppState: ObservableObject {
                     at: 0
                 )
             }
+            syncCurrentTabMeta()
 
         case .permissionRequested(let req):
             guard req.sessionId.isEmpty || req.sessionId == activeSessionId else { return }
@@ -889,7 +2206,7 @@ final class AppState: ObservableObject {
 
         case .processExited(let status, let stderrTail):
             flushBufferedDeltasNow()
-            if isStreaming {
+            if isStreaming && activeProvider == .agy && !collabConfig.isEnabled {
                 finalizeErrorTurn("AGYSpark 引擎意外退出 (exit \(status))")
             }
             let detail = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -931,7 +2248,7 @@ final class AppState: ObservableObject {
             messages[idx].thinking += bufferedThoughtDelta
             messages[idx].isThinkingActive = true
             bufferedThoughtDelta = ""
-            liveStatusText = "深度思考中…"
+            liveStatusText = collabPhaseLabel.isEmpty ? "深度思考中…" : "\(collabPhaseLabel) · 思考中…"
         }
 
         if !bufferedMessageDelta.isEmpty {
@@ -943,7 +2260,7 @@ final class AppState: ObservableObject {
             }
             messages[idx].text += bufferedMessageDelta
             bufferedMessageDelta = ""
-            liveStatusText = "正在生成回复…"
+            liveStatusText = collabPhaseLabel.isEmpty ? "正在生成回复…" : "\(collabPhaseLabel) · 输出中…"
 
             let snippet = messages[idx].text
                 .replacingOccurrences(of: "\n", with: " ")
@@ -1004,6 +2321,8 @@ final class AppState: ObservableObject {
             if !item.kind.isEmpty { merged.kind = item.kind }
             if !item.title.isEmpty { merged.title = item.title }
             if !item.detail.isEmpty { merged.detail = item.detail }
+            if !item.rawArguments.isEmpty { merged.rawArguments = item.rawArguments }
+            if !item.outputSummary.isEmpty { merged.outputSummary = item.outputSummary }
             merged.status = item.status
             if item.isMutatingFile { merged.isMutatingFile = true }
             if item.isCreatingFile { merged.isCreatingFile = true }
@@ -1016,7 +2335,6 @@ final class AppState: ObservableObject {
             messages[targetIndex].toolCalls.append(item)
         }
 
-        // Auto-aggregate changed files when a mutating tool executes
         let latestTool = messages[targetIndex].toolCalls.first(where: { $0.id == item.id }) ?? item
         if latestTool.isMutatingFile && !latestTool.filePaths.isEmpty {
             for path in latestTool.filePaths {
@@ -1065,6 +2383,7 @@ final class AppState: ObservableObject {
             }
         }
         activeAssistantMessageID = nil
+        saveActiveTabSnapshot()
 
         let isCancelled = wasCanceledByUser || result.stopReason == "cancelled"
         wasCanceledByUser = false
@@ -1104,6 +2423,7 @@ final class AppState: ObservableObject {
         pendingPermission = nil
         activeTurnTask = nil
         wasCanceledByUser = false
+        collabPhaseLabel = ""
         liveStatusText = "已停止"
 
         if let msgID = activeAssistantMessageID,
@@ -1115,6 +2435,7 @@ final class AppState: ObservableObject {
             }
         }
         activeAssistantMessageID = nil
+        saveActiveTabSnapshot()
 
         syncToNotchIsland(
             status: .canceled,
@@ -1133,6 +2454,7 @@ final class AppState: ObservableObject {
         pendingPermission = nil
         activeTurnTask = nil
         wasCanceledByUser = false
+        collabPhaseLabel = ""
         liveStatusText = "执行出错"
 
         if let msgID = activeAssistantMessageID,
@@ -1148,6 +2470,7 @@ final class AppState: ObservableObject {
             messages.append(ChatMessage(role: .error, text: errorText))
         }
         activeAssistantMessageID = nil
+        saveActiveTabSnapshot()
 
         syncToNotchIsland(
             status: .error,
@@ -1176,7 +2499,8 @@ final class AppState: ObservableObject {
         alertTitle: String?,
         alertSubtitle: String?
     ) {
-        guard notchSyncEnabled, let sid = activeSessionId else { return }
+        let sid = activeSessionId ?? activeCodexThreadId ?? activeClaudeSessionId ?? activeTabId.uuidString
+        guard notchSyncEnabled, !sid.isEmpty else { return }
         let changedFiles = currentTurnChangedFilesDTO()
         let payload = NotchIslandBridge.SyncPayload(
             sessionId: sid,
@@ -1184,7 +2508,7 @@ final class AppState: ObservableObject {
             cwd: workingDirectory.path,
             model: currentModelValue,
             thoughtLevel: thoughtLevelOption?.currentValue ?? "",
-            executionMode: modeOption?.currentValue ?? "",
+            executionMode: collabConfig.isEnabled ? "collab:\(collabConfig.mode.rawValue)" : (modeOption?.currentValue ?? ""),
             sandboxEnabled: sandboxEnabled,
             contextUsed: contextUsage?.used ?? 0,
             contextSize: contextUsage?.size ?? 0,
@@ -1202,5 +2526,11 @@ final class AppState: ObservableObject {
         Task {
             await notchBridge.sync(payload)
         }
+    }
+
+    private static func shortTimeString(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt.string(from: date)
     }
 }

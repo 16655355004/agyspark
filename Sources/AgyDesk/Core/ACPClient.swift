@@ -666,6 +666,8 @@ actor ACPClient {
         let isMutating = mutatingToolNames.contains(name) || kind == "edit" || kind == "write"
         let isCreating = creatingToolNames.contains(name) || kind == "write"
         let detail = extractToolDetail(name: name, toolCall: update)
+        let rawArgsText = Self.formatJSONPreview(argDict, maxChars: 1200)
+        let outputText = Self.extractToolOutputSummary(update)
 
         return ACPToolCallItem(
             id: callID,
@@ -678,8 +680,53 @@ actor ACPClient {
             isMutatingFile: isMutating,
             isCreatingFile: isCreating,
             startedAt: Date(),
-            endedAt: (status == .completed || status == .failed) ? Date() : nil
+            endedAt: (status == .completed || status == .failed) ? Date() : nil,
+            rawArguments: rawArgsText,
+            outputSummary: outputText
         )
+    }
+
+    private static func formatJSONPreview(_ val: JSONValue?, maxChars: Int) -> String {
+        guard let val else { return "" }
+        func render(_ v: JSONValue, indent: Int) -> String {
+            switch v {
+            case .null: return "null"
+            case .bool(let b): return b ? "true" : "false"
+            case .int(let i): return "\(i)"
+            case .double(let d): return "\(d)"
+            case .string(let s): return s
+            case .array(let arr):
+                return arr.prefix(8).map { render($0, indent: indent + 1) }.joined(separator: ", ")
+            case .object(let dict):
+                return dict.sorted { $0.key < $1.key }
+                    .map { k, v in "\(k): \(render(v, indent: indent + 1))" }
+                    .joined(separator: "\n")
+            }
+        }
+        let text = render(val, indent: 0).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > maxChars {
+            return String(text.prefix(maxChars)) + "…"
+        }
+        return text
+    }
+
+    private static func extractToolOutputSummary(_ update: JSONValue) -> String {
+        if let contentArr = update["content"]?.arrayValue {
+            let texts = contentArr.compactMap { entry -> String? in
+                if let t = entry["content"]?["text"]?.stringValue ?? entry["text"]?.stringValue {
+                    return t
+                }
+                return nil
+            }
+            let joined = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                return String(joined.prefix(1500))
+            }
+        }
+        if let rawOut = update["rawOutput"] {
+            return formatJSONPreview(rawOut, maxChars: 1500)
+        }
+        return ""
     }
 
     private static func extractToolDetail(name: String, toolCall: JSONValue?) -> String {

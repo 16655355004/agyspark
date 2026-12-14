@@ -3,50 +3,365 @@ import SwiftUI
 
 struct MainWindowView: View {
     @ObservedObject var state: AppState
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var sidebarWidth: CGFloat = 252
+    @State private var dragStartSidebarWidth: CGFloat? = nil
     @State private var showSplash: Bool = true
 
     var body: some View {
         ZStack {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
-                SidebarView(state: state)
-                    .navigationSplitViewColumnWidth(min: 230, ideal: 262, max: 320)
-            } detail: {
-                ZStack {
-                    BrandAmbientBackgroundView(
-                        brand: state.currentBrand,
-                        isIdleWelcome: state.messages.isEmpty && state.connectionState == .ready
-                    )
-
-                    switch state.connectionState {
-                    case .missingCli:
-                        SetupGuideView(state: state)
-                    case .needsLogin(let detail):
-                        LoginRequiredView(state: state, detail: detail)
-                    case .error(let detail):
-                        ConnectionErrorView(state: state, detail: detail)
-                    case .checking, .connecting, .ready:
-                        VStack(spacing: 0) {
-                            TopControlBar(state: state)
-                            ChatTimelineView(state: state)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            ComposerView(state: state)
+            HStack(spacing: 0) {
+                // Left Collapsible & Resizable Antigravity Sidebar
+                if state.isSidebarVisible {
+                    SidebarView(state: state) {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            state.isSidebarVisible = false
                         }
                     }
+                    .frame(width: sidebarWidth)
+
+                    // Crisp 1px draggable splitter between Left Sidebar & Center Canvas
+                    Rectangle()
+                        .fill(DeskTheme.hairline)
+                        .frame(width: 1)
+                        .overlay(
+                            Color.clear
+                                .frame(width: 6)
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                }
+                                .gesture(
+                                    DragGesture(minimumDistance: 1)
+                                        .onChanged { value in
+                                            if dragStartSidebarWidth == nil {
+                                                dragStartSidebarWidth = sidebarWidth
+                                            }
+                                            let proposed = (dragStartSidebarWidth ?? 252) + value.translation.width
+                                            sidebarWidth = min(340, max(210, proposed))
+                                        }
+                                        .onEnded { _ in
+                                            dragStartSidebarWidth = nil
+                                        }
+                                )
+                        )
                 }
-                .toolbarBackground(.hidden, for: .windowToolbar)
+
+                // Center Workspace + Optional Right Inspector (both start flush at y = 0!)
+                HStack(spacing: 0) {
+                    ZStack {
+                        BrandAmbientBackgroundView(
+                            brand: state.currentBrand,
+                            isIdleWelcome: state.messages.isEmpty && state.isComposerReady
+                        )
+
+                        if state.shouldShowMainChatWorkspace {
+                            VStack(spacing: 0) {
+                                TopControlBar(
+                                    state: state,
+                                    isSidebarVisible: state.isSidebarVisible,
+                                    onToggleSidebar: {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            state.isSidebarVisible.toggle()
+                                        }
+                                    }
+                                )
+
+                                if state.tabs.count > 1 {
+                                    SessionTabBar(state: state)
+                                }
+
+                                AppUpdateBannerView(updater: state.updater)
+
+                                if state.collabConfig.isEnabled {
+                                    CollabActiveBannerView(state: state)
+                                }
+
+                                // Authentic Antigravity 2.0 Centered Welcome Composer vs Active Thread
+                                if state.messages.isEmpty && !state.isSwitchingSession {
+                                    ScrollView {
+                                        VStack(spacing: 22) {
+                                            Spacer(minLength: 48)
+                                            WelcomeHeroHeaderView(state: state)
+                                            ComposerView(isCenteredHero: true, state: state)
+                                            WelcomeStarterGridView(state: state)
+                                            Spacer(minLength: 40)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .frame(minHeight: 540)
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else {
+                                    ChatTimelineView(state: state)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    ComposerView(isCenteredHero: false, state: state)
+                                }
+                            }
+                        } else {
+                            VStack(spacing: 0) {
+                                TopControlBar(
+                                    state: state,
+                                    isSidebarVisible: state.isSidebarVisible,
+                                    onToggleSidebar: {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            state.isSidebarVisible.toggle()
+                                        }
+                                    }
+                                )
+                                Spacer()
+                                switch state.connectionState {
+                                case .missingCli:
+                                    SetupGuideView(state: state)
+                                case .needsLogin(let detail):
+                                    LoginRequiredView(state: state, detail: detail)
+                                case .error(let detail):
+                                    ConnectionErrorView(state: state, detail: detail)
+                                case .checking, .connecting, .ready:
+                                    EmptyView()
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if state.showDiffInspector && state.shouldShowMainChatWorkspace {
+                        DiffInspectorView(state: state)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
             }
+            .ignoresSafeArea(.container, edges: .top)
             .background(WindowChromeConfigurator())
 
             if showSplash {
-                SplashOverlayView {
+                let isStartupSettled: Bool = {
+                    switch state.connectionState {
+                    case .checking, .connecting:
+                        return false
+                    case .ready, .missingCli, .needsLogin, .error:
+                        return true
+                    }
+                }()
+                SplashOverlayView(
+                    isEngineReady: isStartupSettled,
+                    statusText: state.liveStatusText.isEmpty ? "正在启动 AGYSpark 引擎…" : state.liveStatusText
+                ) {
                     showSplash = false
                 }
                 .zIndex(99)
             }
         }
         .preferredColorScheme(.dark)
-        .frame(minWidth: 920, minHeight: 620)
+        .frame(minWidth: 980, minHeight: 640)
+    }
+}
+
+// MARK: - Native Auto-Update Banner (NotchIsland-Style One-Click Atomic Update)
+
+private struct AppUpdateBannerView: View {
+    @ObservedObject var updater: AppUpdaterService
+
+    var body: some View {
+        switch updater.status {
+        case .readyToRestart(let release):
+            bannerRow(tint: DeskTheme.green) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(DeskTheme.green)
+                Text("AGYSpark v\(release.version) 已下载并通过 SHA-256 与代码签名校验")
+                    .font(.system(size: 11.2, weight: .medium))
+                    .foregroundStyle(DeskTheme.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Button("更新日志") {
+                    NSWorkspace.shared.open(release.htmlURL)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5))
+                .foregroundStyle(DeskTheme.textSecondary)
+
+                Button("立即重启更新") {
+                    updater.applyStagedUpdateAndRestart()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.8, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.9))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.green))
+            }
+
+        case .available(let release):
+            bannerRow(tint: DeskTheme.blue) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(DeskTheme.blue)
+                Text("发现新版本 AGYSpark v\(release.version)")
+                    .font(.system(size: 11.2, weight: .medium))
+                    .foregroundStyle(DeskTheme.textPrimary)
+                Spacer()
+                Button("忽略") {
+                    updater.skipVersion(release.version)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5))
+                .foregroundStyle(DeskTheme.textTertiary)
+
+                Button(updater.canSelfReplaceCurrentBundle ? "下载并校验" : "前往下载") {
+                    updater.downloadAndStage(release, silent: false)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.8, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.9))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.textPrimary))
+            }
+
+        case .downloading(let ver, let progress):
+            bannerRow(tint: DeskTheme.blue) {
+                ProgressView().controlSize(.mini).scaleEffect(0.6)
+                Text("正在后台下载 AGYSpark v\(ver)（\(Int((progress * 100).rounded()))%）…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeskTheme.textSecondary)
+                Spacer()
+            }
+
+        case .verifying(let ver):
+            bannerRow(tint: DeskTheme.blue) {
+                ProgressView().controlSize(.mini).scaleEffect(0.6)
+                Text("正在校验 AGYSpark v\(ver) 的 SHA-256 与代码签名…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeskTheme.textSecondary)
+                Spacer()
+            }
+
+        case .failed(let msg):
+            bannerRow(tint: DeskTheme.amber) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeskTheme.amber)
+                Text(msg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeskTheme.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("重试") {
+                    updater.checkForUpdates(userInitiated: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(DeskTheme.amber)
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
+    private func bannerRow<Content: View>(tint: Color, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            content()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.08))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(DeskTheme.hairline).frame(height: 0.7)
+        }
+    }
+}
+
+// MARK: - Active Multi-Agent Collaboration Strip
+
+private struct CollabActiveBannerView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        let dir = state.collabConfig.director
+        let work = state.collabConfig.worker
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: state.collabConfig.mode.icon)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(dir.brand.accentColor)
+                Text(state.collabConfig.mode.shortTitle)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(DeskTheme.textPrimary)
+            }
+
+            HStack(spacing: 5) {
+                BrandLogoView(brand: dir.brand, size: 12)
+                Text("主控/审查: \(dir.shortName)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(dir.brand.accentColor)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(dir.brand.accentColor.opacity(0.14)))
+
+            Button {
+                state.swapCollabRoles()
+            } label: {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(DeskTheme.textSecondary)
+                    .padding(4)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isStreaming)
+            .help("一键互换主控/审查与执行方角色 (⇧⌘X)")
+
+            HStack(spacing: 5) {
+                BrandLogoView(brand: work.brand, size: 12)
+                Text("执行开发: \(work.shortName)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(work.brand.accentColor)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(work.brand.accentColor.opacity(0.14)))
+
+            if !state.collabPhaseLabel.isEmpty {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).scaleEffect(0.62)
+                    Text(state.collabPhaseLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.amber)
+                }
+                .padding(.leading, 4)
+            }
+
+            Spacer()
+
+            Button("配置") {
+                state.showCollabPopover = true
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(DeskTheme.textSecondary)
+            .disabled(state.isStreaming)
+
+            Button {
+                state.toggleCollabMode()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(DeskTheme.textTertiary)
+                    .padding(4)
+                    .background(Circle().fill(Color.white.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isStreaming)
+            .help("关闭多引擎联动模式")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(DeskTheme.sidebarBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(DeskTheme.hairline).frame(height: 0.7)
+        }
     }
 }
 

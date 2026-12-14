@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Curated Slash Commands (最常用快捷命令)
+// MARK: - Slash Command & Mention Models
 
 private struct SlashCommandItem: Identifiable, Equatable {
     let id: String
@@ -11,29 +11,97 @@ private struct SlashCommandItem: Identifiable, Equatable {
     let subtitle: String
     let icon: String
     let shortcutHint: String
+    var isDynamicServerCommand: Bool = false
 }
 
+private struct MentionCandidate: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let detail: String
+    let insertToken: String
+    let fileURL: URL?
+    let icon: String
+}
+
+/// Antigravity-style floating Composer box with integrated bottom Model / Mode / Effort / Sandbox toolbar,
+/// `@file` + `@git-diff` mention autocomplete, and dynamic `/` slash command palette.
 struct ComposerView: View {
+    var isCenteredHero: Bool = false
+
     @ObservedObject var state: AppState
     @State private var isDropTargeted = false
-    @State private var editorHeight: CGFloat = 44
+    @State private var editorHeight: CGFloat = 46
     @State private var selectedSlashIndex: Int = 0
     @State private var slashPaletteDismissed: Bool = false
+    @State private var selectedMentionIndex: Int = 0
+    @State private var mentionPaletteDismissed: Bool = false
+
+    @State private var showModelPopover = false
+    @State private var showModePopover = false
+    @State private var showEffortPopover = false
 
     private let builtInCommands: [SlashCommandItem] = [
+        SlashCommandItem(
+            id: "collab",
+            command: "/collab",
+            title: "多引擎联动",
+            subtitle: "开启或关闭 Gemini / Claude / Codex 协同审查闭环",
+            icon: "arrow.triangle.2.circlepath",
+            shortcutHint: "⇧⌘L"
+        ),
+        SlashCommandItem(
+            id: "swap",
+            command: "/swap",
+            title: "互换联动角色",
+            subtitle: "一键对调主控/审查官与主力开发引擎",
+            icon: "arrow.left.arrow.right",
+            shortcutHint: "⇧⌘X"
+        ),
+        SlashCommandItem(
+            id: "engine",
+            command: "/engine",
+            title: "切换主引擎",
+            subtitle: "在 Antigravity / Codex CLI / Claude Code 间切换",
+            icon: "cpu",
+            shortcutHint: "引擎"
+        ),
+        SlashCommandItem(
+            id: "diff",
+            command: "/diff",
+            title: "右侧代码面板",
+            subtitle: "打开 Git Diff、工作区文件与快照回滚侧栏",
+            icon: "sidebar.right",
+            shortcutHint: "⇧⌘D"
+        ),
+        SlashCommandItem(
+            id: "review",
+            command: "/review",
+            title: "审查当前 Diff",
+            subtitle: "将工作区全部未提交改动直接交给审查引擎 Review",
+            icon: "checkmark.shield.fill",
+            shortcutHint: "审查"
+        ),
+        SlashCommandItem(
+            id: "tab",
+            command: "/tab",
+            title: "新建标签页",
+            subtitle: "并行开启一个新的多引擎对话标签页",
+            icon: "plus.square.on.square",
+            shortcutHint: "⌘T"
+        ),
         SlashCommandItem(
             id: "new",
             command: "/new",
             title: "新建对话",
-            subtitle: "开始一段全新的空白会话",
-            icon: "plus.bubble.fill",
+            subtitle: "在当前标签页开始一段全新的空白会话",
+            icon: "square.and.pencil",
             shortcutHint: "⌘N"
         ),
         SlashCommandItem(
             id: "model",
             command: "/model",
             title: "切换模型",
-            subtitle: "在 Gemini / Claude 可用模型间快速切换",
+            subtitle: "在当前引擎可用模型间快速循环切换",
             icon: "sparkles",
             shortcutHint: "切换"
         ),
@@ -65,7 +133,7 @@ struct ComposerView: View {
             id: "sandbox",
             command: "/sandbox",
             title: "沙箱保护",
-            subtitle: "开启或关闭 --sandbox 终端安全沙箱",
+            subtitle: "开启或关闭终端安全沙箱",
             icon: "checkmark.shield.fill",
             shortcutHint: "安全"
         ),
@@ -79,6 +147,25 @@ struct ComposerView: View {
         )
     ]
 
+    private var allSlashCommands: [SlashCommandItem] {
+        var list = builtInCommands
+        let existing = Set(list.map { $0.command.lowercased() })
+        for dyn in state.availableCommands {
+            let cmd = dyn.name.hasPrefix("/") ? dyn.name : "/\(dyn.name)"
+            guard !existing.contains(cmd.lowercased()) else { continue }
+            list.append(SlashCommandItem(
+                id: "acp-\(dyn.name)",
+                command: cmd,
+                title: dyn.name,
+                subtitle: dyn.description.isEmpty ? "服务端斜杠命令" : dyn.description,
+                icon: "terminal",
+                shortcutHint: "ACP",
+                isDynamicServerCommand: true
+            ))
+        }
+        return list
+    }
+
     private var slashQuery: String? {
         guard !slashPaletteDismissed else { return nil }
         let raw = state.draftText
@@ -90,30 +177,94 @@ struct ComposerView: View {
 
     private var filteredCommands: [SlashCommandItem] {
         guard let q = slashQuery else { return [] }
-        if q.isEmpty { return builtInCommands }
-        return builtInCommands.filter {
+        if q.isEmpty { return Array(allSlashCommands.prefix(10)) }
+        return Array(allSlashCommands.filter {
             $0.command.lowercased().contains(q)
                 || $0.title.localizedCaseInsensitiveContains(q)
                 || $0.subtitle.localizedCaseInsensitiveContains(q)
-        }
+        }.prefix(10))
     }
 
     private var isSlashPaletteVisible: Bool {
-        state.connectionState == .ready && !filteredCommands.isEmpty
+        state.isComposerReady && !filteredCommands.isEmpty
+    }
+
+    // MARK: - `@file` & `@git-diff` Mention Autocomplete
+
+    private var activeMentionRangeAndQuery: (range: Range<String.Index>, query: String)? {
+        guard !mentionPaletteDismissed, !isSlashPaletteVisible else { return nil }
+        let text = state.draftText
+        guard let atIdx = text.lastIndex(of: "@") else { return nil }
+        if atIdx > text.startIndex {
+            let prev = text[text.index(before: atIdx)]
+            if !prev.isWhitespace && !prev.isNewline {
+                return nil
+            }
+        }
+        let afterAt = text[text.index(after: atIdx)...]
+        if afterAt.contains(where: { $0.isWhitespace || $0.isNewline }) {
+            return nil
+        }
+        return (atIdx..<text.endIndex, String(afterAt))
+    }
+
+    private var filteredMentions: [MentionCandidate] {
+        guard let (_, q) = activeMentionRangeAndQuery else { return [] }
+        let lower = q.lowercased()
+        var results: [MentionCandidate] = []
+
+        if lower.isEmpty || "git-diff".contains(lower) || "diff".contains(lower) {
+            results.append(MentionCandidate(
+                id: "special-git-diff",
+                label: "@git-diff",
+                detail: "自动注入当前工作区未提交的 Git Diff（\(state.gitStatus.changes.count) 个改动）",
+                insertToken: "@git-diff ",
+                fileURL: nil,
+                icon: "arrow.triangle.branch"
+            ))
+        }
+
+        let matchedFiles: [WorkspaceFileEntry]
+        if lower.isEmpty {
+            matchedFiles = Array(state.workspaceFiles.prefix(8))
+        } else {
+            matchedFiles = Array(state.workspaceFiles.filter {
+                $0.fileName.lowercased().contains(lower) || $0.relativePath.lowercased().contains(lower)
+            }.prefix(8))
+        }
+
+        for entry in matchedFiles {
+            results.append(MentionCandidate(
+                id: entry.id,
+                label: entry.fileName,
+                detail: entry.relativePath,
+                insertToken: "\(entry.relativePath) ",
+                fileURL: URL(fileURLWithPath: entry.fullPath),
+                icon: "doc.text"
+            ))
+        }
+        return results
+    }
+
+    private var isMentionPaletteVisible: Bool {
+        state.isComposerReady && !filteredMentions.isEmpty
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            // Floating Slash Command Palette (输入 / 或按 ⌘/ 唤起)
+            // Floating Slash or Mention Palette
             if isSlashPaletteVisible {
                 slashPaletteView
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else if isMentionPaletteVisible {
+                mentionPaletteView
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             // Attachment preview chips
             if !state.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ForEach(state.attachments) { att in
                             ComposerAttachmentChip(attachment: att) {
                                 state.removeAttachment(att.id)
@@ -124,18 +275,22 @@ struct ComposerView: View {
                 }
             }
 
-            // Main Dark-Glass Composer Box
+            // Antigravity Floating Prompt Card
             VStack(spacing: 6) {
                 NativeIMESafeTextView(
                     text: $state.draftText,
                     dynamicHeight: $editorHeight,
                     focusTrigger: state.focusSlashTrigger,
-                    placeholder: "输入问题，或输入 / 唤起快捷命令…（Enter 发送，Shift+Enter 换行）",
-                    isDisabled: state.connectionState != .ready,
-                    accentColor: NSColor(state.currentBrand.accentColor),
+                    placeholder: state.collabConfig.isEnabled
+                        ? "向 \(state.collabConfig.director.shortName) ⇄ \(state.collabConfig.worker.shortName) 下达协同任务…（@ 引用文件，/ 命令）"
+                        : "向 AGYSpark 提问，输入 @ 引用文件或 @git-diff，/ 唤起命令…",
+                    isDisabled: !state.isComposerReady,
+                    accentColor: NSColor(DeskTheme.blue),
                     onSubmit: {
                         if isSlashPaletteVisible {
                             executeSelectedSlashCommand()
+                        } else if isMentionPaletteVisible {
+                            applySelectedMention()
                         } else if handleExactSlashIfTyped() {
                             return
                         } else {
@@ -143,117 +298,154 @@ struct ComposerView: View {
                         }
                     },
                     onArrowUp: {
-                        guard isSlashPaletteVisible else { return false }
-                        let count = filteredCommands.count
-                        selectedSlashIndex = (selectedSlashIndex - 1 + count) % count
-                        return true
+                        if isSlashPaletteVisible {
+                            let count = filteredCommands.count
+                            selectedSlashIndex = (selectedSlashIndex - 1 + count) % count
+                            return true
+                        }
+                        if isMentionPaletteVisible {
+                            let count = filteredMentions.count
+                            selectedMentionIndex = (selectedMentionIndex - 1 + count) % count
+                            return true
+                        }
+                        return false
                     },
                     onArrowDown: {
-                        guard isSlashPaletteVisible else { return false }
-                        let count = filteredCommands.count
-                        selectedSlashIndex = (selectedSlashIndex + 1) % count
-                        return true
+                        if isSlashPaletteVisible {
+                            let count = filteredCommands.count
+                            selectedSlashIndex = (selectedSlashIndex + 1) % count
+                            return true
+                        }
+                        if isMentionPaletteVisible {
+                            let count = filteredMentions.count
+                            selectedMentionIndex = (selectedMentionIndex + 1) % count
+                            return true
+                        }
+                        return false
                     },
                     onTab: {
-                        guard isSlashPaletteVisible else { return false }
-                        executeSelectedSlashCommand()
-                        return true
+                        if isSlashPaletteVisible {
+                            executeSelectedSlashCommand()
+                            return true
+                        }
+                        if isMentionPaletteVisible {
+                            applySelectedMention()
+                            return true
+                        }
+                        return false
                     },
                     onEscape: {
-                        guard isSlashPaletteVisible else { return false }
-                        slashPaletteDismissed = true
-                        return true
+                        if isSlashPaletteVisible {
+                            slashPaletteDismissed = true
+                            return true
+                        }
+                        if isMentionPaletteVisible {
+                            mentionPaletteDismissed = true
+                            return true
+                        }
+                        return false
                     },
                     onPasteImage: { image in
                         state.attachPastedImage(image)
                     }
                 )
-                .frame(height: min(max(editorHeight, 44), 180))
+                .frame(height: min(max(editorHeight, 44), 190))
 
-                HStack(spacing: 8) {
-                    Button {
+                // Integrated Antigravity Bottom Control Bar
+                HStack(spacing: 5) {
+                    // Quick input tools (+, @, /)
+                    composerIconButton(systemName: "plus", help: "添加文件或图片附件") {
                         state.pickAttachments()
-                    } label: {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(DeskTheme.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(Color.white.opacity(0.06)))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(state.connectionState != .ready)
-                    .help("添加文件或图片附件")
 
-                    Button {
+                    composerTextButton("@", isActive: isMentionPaletteVisible, help: "引用工作区文件或 @git-diff") {
+                        mentionPaletteDismissed = false
+                        if state.draftText.isEmpty || state.draftText.hasSuffix(" ") || state.draftText.hasSuffix("\n") {
+                            state.draftText += "@"
+                        } else {
+                            state.draftText += " @"
+                        }
+                        state.focusSlashTrigger += 1
+                    }
+
+                    composerTextButton("/", isActive: isSlashPaletteVisible, help: "快捷命令 (⌘/)") {
                         slashPaletteDismissed = false
                         state.triggerSlashCommandPalette()
-                    } label: {
-                        Text("/")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isSlashPaletteVisible ? state.currentBrand.accentColor : DeskTheme.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                Circle()
-                                    .fill(isSlashPaletteVisible ? state.currentBrand.accentColor.opacity(0.18) : Color.white.opacity(0.06))
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .disabled(state.connectionState != .ready)
-                    .help("快捷命令 (输入 / 或 ⌘/)")
 
-                    if !state.liveStatusText.isEmpty {
+                    Rectangle()
+                        .fill(DeskTheme.hairline)
+                        .frame(width: 0.8, height: 14)
+                        .padding(.horizontal, 2)
+
+                    // Engine & Model Selector (inside composer like Antigravity!)
+                    composerModelSelector
+
+                    // Mode & Effort selectors (for AGY single-engine sessions)
+                    if state.activeProvider == .agy && !state.collabConfig.isEnabled {
+                        composerModeSelector
+                        composerEffortSelector
+                    }
+
+                    // Sandbox Shield Toggle
+                    composerSandboxButton
+
+                    Spacer(minLength: 6)
+
+                    if !state.liveStatusText.isEmpty && state.isStreaming {
                         HStack(spacing: 5) {
-                            if state.isStreaming {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.65)
-                            }
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.6)
                             Text(state.liveStatusText)
-                                .font(.system(size: 11))
+                                .font(.system(size: 10.8))
                                 .foregroundStyle(DeskTheme.textTertiary)
                                 .lineLimit(1)
+                                .frame(maxWidth: 150, alignment: .trailing)
                         }
                     }
 
-                    Spacer()
-
+                    // High-contrast Antigravity Submit / Stop Button
                     if state.isStreaming {
                         Button {
                             state.stopGeneration()
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 Image(systemName: "stop.fill")
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 9))
                                 Text("停止")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.2, weight: .semibold))
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .foregroundStyle(DeskTheme.red)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
                             .background(
                                 Capsule()
-                                    .fill(DeskTheme.red.opacity(0.88))
+                                    .fill(DeskTheme.red.opacity(0.14))
+                                    .overlay(Capsule().stroke(DeskTheme.red.opacity(0.35), lineWidth: 0.8))
                             )
                         }
                         .buttonStyle(.plain)
                         .help("停止生成 (Esc)")
                     } else {
-                        let canSend = state.connectionState == .ready
+                        let canSend = state.isComposerReady
                             && (!state.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.attachments.isEmpty)
                         Button {
                             if isSlashPaletteVisible {
                                 executeSelectedSlashCommand()
+                            } else if isMentionPaletteVisible {
+                                applySelectedMention()
                             } else if !handleExactSlashIfTyped() {
                                 state.sendCurrentDraft()
                             }
                         } label: {
                             Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(canSend ? Color.black.opacity(0.9) : DeskTheme.textTertiary)
-                                .frame(width: 30, height: 30)
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(canSend ? Color.black.opacity(0.92) : DeskTheme.textTertiary)
+                                .frame(width: 28, height: 28)
                                 .background(
                                     Circle()
-                                        .fill(canSend ? state.currentBrand.accentColor : Color.white.opacity(0.08))
+                                        .fill(canSend ? DeskTheme.textPrimary : Color.white.opacity(0.07))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -262,54 +454,252 @@ struct ComposerView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 9)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(DeskTheme.elevatedSurface)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .stroke(
-                                isDropTargeted
-                                    ? DeskTheme.specularStroke(tint: state.currentBrand.accentColor, topOpacity: 0.85, bottomOpacity: 0.45)
-                                    : DeskTheme.specularStroke(topOpacity: 0.16, bottomOpacity: 0.05),
-                                lineWidth: isDropTargeted ? 1.5 : 0.85
+                                isDropTargeted ? DeskTheme.blue : DeskTheme.borderStrong,
+                                lineWidth: isDropTargeted ? 1.4 : 0.85
                             )
                     )
+                    .shadow(color: Color.black.opacity(0.32), radius: 14, y: 4)
             )
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers: providers)
             }
         }
-        .frame(maxWidth: 840)
+        .frame(maxWidth: isCenteredHero ? 740 : 780)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 28)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 24)
+        .padding(.bottom, isCenteredHero ? 4 : 14)
         .padding(.top, 4)
         .onChange(of: state.draftText) { _, newValue in
             selectedSlashIndex = 0
+            selectedMentionIndex = 0
             if !newValue.hasPrefix("/") {
                 slashPaletteDismissed = false
             }
+            if !newValue.contains("@") {
+                mentionPaletteDismissed = false
+            }
         }
         .animation(.easeOut(duration: 0.14), value: isSlashPaletteVisible)
+        .animation(.easeOut(duration: 0.14), value: isMentionPaletteVisible)
     }
 
+    // MARK: - Composer Integrated Controls (Antigravity Style)
+
+    private var composerModelSelector: some View {
+        Button {
+            showModelPopover.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                BrandLogoView(brand: state.currentBrand, size: 13)
+                Text(state.currentModelDisplayName)
+                    .font(.system(size: 11.2, weight: .medium))
+                    .foregroundStyle(DeskTheme.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 118, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(DeskTheme.textTertiary)
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white.opacity(0.045))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(state.isStreaming)
+        .help("切换 AI 引擎与模型（Antigravity / Codex / Claude Code）")
+        .popover(isPresented: $showModelPopover, arrowEdge: .top) {
+            EngineModelPickerPopover(state: state) {
+                showModelPopover = false
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var composerModeSelector: some View {
+        if let modeOpt = state.modeOption {
+            Button {
+                showModePopover.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: modeIcon(modeOpt.currentValue))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(modeTint(modeOpt.currentValue))
+                    Text(localizedModeShort(modeOpt.currentValue))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DeskTheme.textSecondary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4.5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.04)))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isStreaming || state.connectionState != .ready)
+            .help("切换执行模式 (--mode)")
+            .popover(isPresented: $showModePopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("执行模式")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                        .padding(.horizontal, 9)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
+
+                    ForEach(modeOpt.options) { choice in
+                        PopoverOptionRow(
+                            title: localizedModeShort(choice.value),
+                            subtitle: localizedModeDesc(choice.value, fallback: choice.description),
+                            isSelected: choice.value == modeOpt.currentValue,
+                            accentColor: modeTint(choice.value)
+                        ) {
+                            Image(systemName: modeIcon(choice.value))
+                                .font(.system(size: 11))
+                                .foregroundStyle(modeTint(choice.value))
+                                .frame(width: 15)
+                        } action: {
+                            showModePopover = false
+                            state.updateConfigOption(configId: modeOpt.id, value: choice.value)
+                        }
+                    }
+                }
+                .padding(7)
+                .frame(width: 264)
+                .background(DeskTheme.popoverSurface)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var composerEffortSelector: some View {
+        if let effortOpt = state.thoughtLevelOption {
+            Button {
+                showEffortPopover.toggle()
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    Text(localizedEffortShort(effortOpt.currentValue))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DeskTheme.textSecondary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4.5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.04)))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isStreaming || state.connectionState != .ready)
+            .help("思考深度 (--effort)")
+            .popover(isPresented: $showEffortPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("思考深度")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                        .padding(.horizontal, 9)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
+
+                    ForEach(effortOpt.options) { choice in
+                        PopoverOptionRow(
+                            title: localizedEffortTitle(choice.value, fallback: choice.name),
+                            subtitle: localizedEffortSubtitle(choice.value),
+                            isSelected: choice.value == effortOpt.currentValue,
+                            accentColor: DeskTheme.blue
+                        ) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(DeskTheme.blue)
+                                .frame(width: 15)
+                        } action: {
+                            showEffortPopover = false
+                            state.updateConfigOption(configId: effortOpt.id, value: choice.value)
+                        }
+                    }
+                }
+                .padding(7)
+                .frame(width: 230)
+                .background(DeskTheme.popoverSurface)
+            }
+        }
+    }
+
+    private var composerSandboxButton: some View {
+        Button {
+            state.toggleSandbox(!state.sandboxEnabled)
+        } label: {
+            Image(systemName: state.sandboxEnabled ? "checkmark.shield.fill" : "shield.slash")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(state.sandboxEnabled ? DeskTheme.green : DeskTheme.amber)
+                .frame(width: 25, height: 25)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(state.sandboxEnabled ? DeskTheme.green.opacity(0.10) : DeskTheme.amber.opacity(0.12))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(state.isStreaming || state.connectionState == .connecting)
+        .help(state.sandboxEnabled ? "安全沙箱已开启（AGY --sandbox / Codex workspace-write）" : "安全沙箱已关闭（点击重新开启）")
+    }
+
+    private func composerIconButton(systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DeskTheme.textSecondary)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.04)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.isComposerReady)
+        .help(help)
+    }
+
+    private func composerTextButton(_ symbol: String, isActive: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(symbol)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isActive ? DeskTheme.blue : DeskTheme.textSecondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? DeskTheme.blue.opacity(0.16) : Color.white.opacity(0.04))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.isComposerReady)
+        .help(help)
+    }
+
+    // MARK: - Palettes (`/` & `@`)
+
     private var slashPaletteView: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("快捷命令")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(DeskTheme.textTertiary)
                 Spacer()
                 Text("↑↓ 选择 · Enter / Tab 执行 · Esc 关闭")
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 9.8, design: .monospaced))
                     .foregroundStyle(DeskTheme.textTertiary)
             }
             .padding(.horizontal, 10)
             .padding(.top, 4)
-            .padding(.bottom, 2)
+            .padding(.bottom, 3)
 
             ForEach(Array(filteredCommands.enumerated()), id: \.element.id) { idx, cmd in
                 let isSelected = idx == min(selectedSlashIndex, max(0, filteredCommands.count - 1))
@@ -318,62 +708,141 @@ struct ComposerView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: cmd.icon)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isSelected ? state.currentBrand.accentColor : DeskTheme.textSecondary)
-                            .frame(width: 18)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isSelected ? DeskTheme.blue : DeskTheme.textSecondary)
+                            .frame(width: 16)
 
                         Text(cmd.command)
-                            .font(.system(size: 12.2, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isSelected ? state.currentBrand.accentColor : DeskTheme.textPrimary)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(isSelected ? DeskTheme.textPrimary : DeskTheme.textSecondary)
                             .frame(width: 78, alignment: .leading)
 
                         Text(cmd.title)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.8, weight: .medium))
                             .foregroundStyle(DeskTheme.textPrimary)
 
                         Text(cmd.subtitle)
-                            .font(.system(size: 11))
+                            .font(.system(size: 10.8))
                             .foregroundStyle(DeskTheme.textTertiary)
                             .lineLimit(1)
 
                         Spacer()
 
                         Text(cmd.shortcutHint)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .font(.system(size: 9.8, weight: .medium, design: .monospaced))
                             .foregroundStyle(DeskTheme.textTertiary)
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.05)))
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSelected ? state.currentBrand.accentColor.opacity(0.16) : Color.clear)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSelected ? DeskTheme.surfaceSelected : Color.clear)
                     )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
-                    if hovering {
-                        selectedSlashIndex = idx
-                    }
+                    if hovering { selectedSlashIndex = idx }
                 }
             }
         }
-        .padding(7)
+        .padding(6)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(DeskTheme.popoverSurface.opacity(0.98))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(DeskTheme.popoverSurface)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            DeskTheme.specularStroke(tint: state.currentBrand.accentColor, topOpacity: 0.36, bottomOpacity: 0.10),
-                            lineWidth: 0.8
-                        )
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(DeskTheme.borderStrong, lineWidth: 0.8)
                 )
-                .shadow(color: Color.black.opacity(0.42), radius: 18, y: 6)
+                .shadow(color: Color.black.opacity(0.42), radius: 16, y: 6)
         )
+    }
+
+    private var mentionPaletteView: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("引用文件与上下文 (@)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(DeskTheme.textTertiary)
+                Spacer()
+                Text("↑↓ 选择 · Enter / Tab 插入 · Esc 关闭")
+                    .font(.system(size: 9.8, design: .monospaced))
+                    .foregroundStyle(DeskTheme.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 3)
+
+            ForEach(Array(filteredMentions.enumerated()), id: \.element.id) { idx, item in
+                let isSelected = idx == min(selectedMentionIndex, max(0, filteredMentions.count - 1))
+                Button {
+                    applyMention(item)
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 11.2, weight: .medium))
+                            .foregroundStyle(isSelected ? DeskTheme.blue : DeskTheme.textSecondary)
+                            .frame(width: 16)
+
+                        Text(item.label)
+                            .font(.system(size: 11.8, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text(item.detail)
+                            .font(.system(size: 10.8))
+                            .foregroundStyle(DeskTheme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSelected ? DeskTheme.surfaceSelected : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering { selectedMentionIndex = idx }
+                }
+            }
+        }
+        .padding(6)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(DeskTheme.popoverSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(DeskTheme.borderStrong, lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.42), radius: 16, y: 6)
+        )
+    }
+
+    // MARK: - Command & Mention Execution
+
+    private func applySelectedMention() {
+        guard !filteredMentions.isEmpty else { return }
+        let idx = min(max(0, selectedMentionIndex), filteredMentions.count - 1)
+        applyMention(filteredMentions[idx])
+    }
+
+    private func applyMention(_ item: MentionCandidate) {
+        if let (range, _) = activeMentionRangeAndQuery {
+            state.draftText.replaceSubrange(range, with: item.insertToken)
+        }
+        if let url = item.fileURL {
+            state.addAttachments(urls: [url])
+        }
+        selectedMentionIndex = 0
+        mentionPaletteDismissed = false
     }
 
     private func executeSelectedSlashCommand() {
@@ -384,7 +853,7 @@ struct ComposerView: View {
 
     private func handleExactSlashIfTyped() -> Bool {
         let trimmed = state.draftText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let match = builtInCommands.first(where: { $0.command == trimmed }) {
+        if let match = allSlashCommands.first(where: { $0.command.lowercased() == trimmed }) {
             executeSlashCommand(match)
             return true
         }
@@ -396,24 +865,32 @@ struct ComposerView: View {
         slashPaletteDismissed = false
         selectedSlashIndex = 0
 
+        if cmd.isDynamicServerCommand {
+            state.sendPrompt(text: cmd.command)
+            return
+        }
+
         switch cmd.id {
-        case "new":
-            state.startNewConversation()
-        case "model":
-            state.cycleModel()
-        case "plan":
-            state.togglePlanMode()
-        case "effort":
-            state.cycleEffort()
+        case "collab": state.toggleCollabMode()
+        case "swap": state.swapCollabRoles()
+        case "engine": state.cycleProvider()
+        case "diff":
+            withAnimation(.easeInOut(duration: 0.18)) {
+                if state.showDiffInspector { state.showDiffInspector = false }
+                else { state.openDiffInspector() }
+            }
+        case "review": state.reviewCurrentGitDiff()
+        case "tab": state.addNewTab()
+        case "new": state.startNewConversation()
+        case "model": state.cycleModel()
+        case "plan": state.togglePlanMode()
+        case "effort": state.cycleEffort()
         case "usage":
             state.refreshUsageInBackground()
             state.showUsagePopover = true
-        case "sandbox":
-            state.toggleSandbox(!state.sandboxEnabled)
-        case "notch":
-            state.toggleNotchIslandSync()
-        default:
-            break
+        case "sandbox": state.toggleSandbox(!state.sandboxEnabled)
+        case "notch": state.toggleNotchIslandSync()
+        default: break
         }
     }
 
@@ -440,6 +917,77 @@ struct ComposerView: View {
         }
         return accepted
     }
+
+    // MARK: - Localization Helpers
+
+    private func localizedEffortShort(_ value: String) -> String {
+        switch value.lowercased() {
+        case "low": return "Low"
+        case "medium": return "Med"
+        case "high": return "High"
+        case "xhigh": return "XHigh"
+        case "max": return "Max"
+        default: return value
+        }
+    }
+
+    private func localizedEffortTitle(_ value: String, fallback: String) -> String {
+        switch value.lowercased() {
+        case "low": return "Low · 轻量极速"
+        case "medium": return "Medium · 均衡思考"
+        case "high": return "High · 深度推理"
+        case "xhigh": return "XHigh · 极深推理"
+        case "max": return "Max · 极限推理"
+        default: return fallback
+        }
+    }
+
+    private func localizedEffortSubtitle(_ value: String) -> String {
+        switch value.lowercased() {
+        case "low": return "响应最快，适合简单问答"
+        case "medium": return "速度与推理质量平衡"
+        case "high": return "推荐用于编码与复杂分析"
+        case "xhigh", "max": return "深度多步推演与架构设计"
+        default: return ""
+        }
+    }
+
+    private func localizedModeShort(_ value: String) -> String {
+        switch value.lowercased() {
+        case "plan": return "Plan"
+        case "accept-edits": return "Edits"
+        case "auto": return "Auto"
+        default: return "Ask"
+        }
+    }
+
+    private func localizedModeDesc(_ value: String, fallback: String) -> String {
+        switch value.lowercased() {
+        case "plan": return "仅分析与规划，不直接改动文件"
+        case "accept-edits": return "自动批准工作区内文件修改"
+        case "auto": return "自动批准安全操作，高危仍询问"
+        case "default": return "修改文件与执行命令前逐项询问"
+        default: return fallback
+        }
+    }
+
+    private func modeIcon(_ value: String) -> String {
+        switch value.lowercased() {
+        case "plan": return "map"
+        case "accept-edits": return "pencil.and.outline"
+        case "auto": return "bolt.fill"
+        default: return "hand.raised"
+        }
+    }
+
+    private func modeTint(_ value: String) -> Color {
+        switch value.lowercased() {
+        case "plan": return DeskTheme.blue
+        case "accept-edits": return DeskTheme.green
+        case "auto": return DeskTheme.indigo
+        default: return DeskTheme.amber
+        }
+    }
 }
 
 private struct ComposerAttachmentChip: View {
@@ -455,8 +1003,8 @@ private struct ComposerAttachmentChip: View {
                     Image(nsImage: thumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 24, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .frame(width: 22, height: 22)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 } else {
                     Image(systemName: "photo")
                         .font(.system(size: 11))
@@ -469,21 +1017,22 @@ private struct ComposerAttachmentChip: View {
             }
 
             Text(attachment.fileName)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11.2, weight: .medium))
                 .foregroundStyle(DeskTheme.textPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: 160, alignment: .leading)
 
             Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(DeskTheme.textTertiary)
+                    .padding(3)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .deskGlassCard(cornerRadius: 9)
+        .padding(.vertical, 4.5)
+        .deskGlassCard(cornerRadius: 7)
         .task(id: attachment.url) {
             if attachment.isImage {
                 thumbnail = await RenderCache.shared.loadThumbnailAsync(url: attachment.url, maxPixelSize: 96)
@@ -538,11 +1087,11 @@ struct NativeIMESafeTextView: NSViewRepresentable {
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.drawsBackground = false
         tv.backgroundColor = .clear
-        tv.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
-        tv.textColor = NSColor.white.withAlphaComponent(0.94)
+        tv.font = NSFont.systemFont(ofSize: 14, weight: .regular)
+        tv.textColor = NSColor(red: 0.925, green: 0.933, blue: 0.949, alpha: 1.0)
         tv.insertionPointColor = accentColor
         tv.selectedTextAttributes = [
-            .backgroundColor: accentColor.withAlphaComponent(0.32),
+            .backgroundColor: accentColor.withAlphaComponent(0.28),
             .foregroundColor: NSColor.white
         ]
         tv.textContainerInset = NSSize(width: 2, height: 6)
@@ -611,7 +1160,7 @@ struct NativeIMESafeTextView: NSViewRepresentable {
                   let textContainer = tv.textContainer else { return }
             layoutManager.ensureLayout(for: textContainer)
             let usedRect = layoutManager.usedRect(for: textContainer)
-            let target = max(44, min(180, ceil(usedRect.height + tv.textContainerInset.height * 2 + 6)))
+            let target = max(44, min(190, ceil(usedRect.height + tv.textContainerInset.height * 2 + 6)))
             if abs(parent.dynamicHeight - target) > 1 {
                 Task { @MainActor in
                     self.parent.dynamicHeight = target
@@ -633,18 +1182,18 @@ final class AgyComposerNSTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         if !hasMarkedText() {
             switch event.keyCode {
-            case 36, 76: // Return / Keypad Enter
+            case 36, 76:
                 if !event.modifierFlags.contains(.shift) {
                     onSubmit?()
                     return
                 }
-            case 126: // Up arrow
+            case 126:
                 if onArrowUp?() == true { return }
-            case 125: // Down arrow
+            case 125:
                 if onArrowDown?() == true { return }
-            case 48: // Tab
+            case 48:
                 if onTab?() == true { return }
-            case 53: // Escape
+            case 53:
                 if onEscape?() == true { return }
             default:
                 break
@@ -666,8 +1215,8 @@ final class AgyComposerNSTextView: NSTextView {
         super.draw(dirtyRect)
         if string.isEmpty && !hasMarkedText() && !placeholderString.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: font ?? NSFont.systemFont(ofSize: 13.5),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.32)
+                .font: font ?? NSFont.systemFont(ofSize: 14),
+                .foregroundColor: NSColor(red: 0.427, green: 0.451, blue: 0.490, alpha: 1.0)
             ]
             let inset = textContainerInset
             let pad = textContainer?.lineFragmentPadding ?? 5

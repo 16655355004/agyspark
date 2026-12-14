@@ -68,7 +68,7 @@ actor NotchIslandBridge {
     var isNotchIslandDetected: Bool {
         FileManager.default.fileExists(atPath: stateDir.path)
             || FileManager.default.fileExists(atPath: "/Applications/NotchIsland.app")
-            || FileManager.default.fileExists(atPath: "/Users/dwh/jisoo/NotchIsland/NotchIsland.app")
+            || FileManager.default.fileExists(atPath: "\(NSHomeDirectory())/Applications/NotchIsland.app")
     }
 
     func setEnabled(_ enabled: Bool) {

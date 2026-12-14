@@ -1,12 +1,61 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Window Maximize / Horizontal Fullscreen Helper
+// MARK: - Window Maximize / Horizontal Expand Helper
 
 @MainActor
 final class WindowMaximizeTracker {
     static let shared = WindowMaximizeTracker()
     private var savedFrames: [ObjectIdentifier: NSRect] = [:]
+    private var monitorInstalled = false
+
+    /// Local double-click monitor for the unified top titlebar strip so double-clicking
+    /// empty titlebar chrome ALWAYS expands/restores the window horizontally & vertically
+    /// regardless of macOS System Settings' titlebar double-click preference.
+    func installTitlebarDoubleClickMonitorIfNeeded() {
+        guard !monitorInstalled else { return }
+        monitorInstalled = true
+
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard event.clickCount == 2,
+                  let window = event.window,
+                  window.canBecomeKey,
+                  !(window is NSPanel) else {
+                return event
+            }
+
+            let loc = event.locationInWindow
+            let distanceFromTop = window.frame.height - loc.y
+            guard distanceFromTop >= 0 && distanceFromTop <= 42 else {
+                return event
+            }
+
+            // Never hijack double-clicks on traffic lights
+            for btnType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                if let btn = window.standardWindowButton(btnType) {
+                    let ptInBtn = btn.convert(loc, from: nil)
+                    if btn.bounds.contains(ptInBtn) {
+                        return event
+                    }
+                }
+            }
+
+            if let themeFrame = window.contentView?.superview,
+               let hit = themeFrame.hitTest(loc) {
+                if hit is NSControl || hit is NSTextView || hit is NSTextField {
+                    return event
+                }
+                let className = NSStringFromClass(type(of: hit))
+                if hit is TopBarDoubleClickDragView.TopBarInteractiveNSView
+                    || className.contains("Titlebar")
+                    || className.contains("ThemeFrame") {
+                    WindowMaximizeTracker.shared.toggleMaximize(window: window)
+                    return nil
+                }
+            }
+            return event
+        }
+    }
 
     func toggleMaximize(window: NSWindow) {
         guard let screen = window.screen ?? NSScreen.main else { return }
@@ -14,17 +63,17 @@ final class WindowMaximizeTracker {
         let key = ObjectIdentifier(window)
 
         let isAlreadyMaximized =
-            abs(window.frame.width - visible.width) < 16 &&
-            abs(window.frame.height - visible.height) < 24 &&
-            abs(window.frame.minX - visible.minX) < 16
+            abs(window.frame.width - visible.width) < 18 &&
+            abs(window.frame.height - visible.height) < 28 &&
+            abs(window.frame.minX - visible.minX) < 18
 
         if isAlreadyMaximized {
             let restoreFrame: NSRect
             if let saved = savedFrames[key] {
                 restoreFrame = saved
             } else {
-                let w: CGFloat = min(1180, visible.width - 80)
-                let h: CGFloat = min(780, visible.height - 60)
+                let w: CGFloat = min(1240, visible.width - 80)
+                let h: CGFloat = min(800, visible.height - 60)
                 restoreFrame = NSRect(
                     x: visible.midX - w / 2,
                     y: visible.midY - h / 2,
@@ -40,7 +89,7 @@ final class WindowMaximizeTracker {
     }
 }
 
-// MARK: - Window Chrome Configurator (Keep All 3 Traffic Light Buttons)
+// MARK: - Unified Full-Size Content Window Chrome Configurator (Antigravity Single Titlebar)
 
 struct WindowChromeConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
@@ -61,21 +110,26 @@ struct WindowChromeConfigurator: NSViewRepresentable {
 
         func configureWindowIfNeeded() {
             guard let window else { return }
-            // Keep all three standard top-left traffic light buttons visible & enabled
+            WindowMaximizeTracker.shared.installTitlebarDoubleClickMonitorIfNeeded()
+
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.toolbar = nil
+            window.isMovableByWindowBackground = false
+            window.backgroundColor = NSColor(red: 0.067, green: 0.071, blue: 0.078, alpha: 1.0)
+
             for btnType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                 if let btn = window.standardWindowButton(btnType) {
                     btn.isHidden = false
                     btn.isEnabled = true
                 }
             }
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = false
         }
     }
 }
 
-// MARK: - Top Bar Double-Click Horizontal Fullscreen & Window Drag Area
+// MARK: - Top Bar Double-Click Maximize & Window Drag Surface
 
 struct TopBarDoubleClickDragView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
@@ -88,15 +142,14 @@ struct TopBarDoubleClickDragView: NSViewRepresentable {
         override var mouseDownCanMoveWindow: Bool { true }
 
         override func mouseDown(with event: NSEvent) {
+            guard let win = window else { return }
             if event.clickCount == 2 {
-                if let win = window {
-                    Task { @MainActor in
-                        WindowMaximizeTracker.shared.toggleMaximize(window: win)
-                    }
+                Task { @MainActor in
+                    WindowMaximizeTracker.shared.toggleMaximize(window: win)
                 }
                 return
             }
-            window?.performDrag(with: event)
+            win.performDrag(with: event)
         }
     }
 }

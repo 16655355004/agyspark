@@ -3,13 +3,17 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="AGYSpark"
+APP_VERSION="0.3.0"
+if [[ -f "${PROJECT_DIR}/VERSION" ]]; then
+    APP_VERSION="$(tr -d '[:space:]' < "${PROJECT_DIR}/VERSION")"
+fi
 APP_BUNDLE="${AGYDESK_APP_BUNDLE_OVERRIDE:-${PROJECT_DIR}/${APP_NAME}.app}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
 
-echo "Building ${APP_NAME} (release)..."
+echo "Building ${APP_NAME} v${APP_VERSION} (release)..."
 cd "${PROJECT_DIR}"
 
 # CommandLineTools with MacOSX27.sdk omits Xcode's SwiftUIMacros plugin; fall back to MacOSX26.sdk when present
@@ -41,13 +45,13 @@ if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
-for logo in logo-gemini.png logo-claude.png; do
+for logo in logo-gemini.png logo-claude.png logo-codex.png; do
     if [[ -f "${PROJECT_DIR}/Assets/${logo}" ]]; then
         cp "${PROJECT_DIR}/Assets/${logo}" "${RESOURCES_DIR}/${logo}"
     fi
 done
 
-cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
+cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -69,9 +73,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.1</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -135,5 +139,18 @@ fi
 
 codesign -dr - "${APP_BUNDLE}" 2>&1 | sed 's/^/  [codesign] /' || true
 touch "${APP_BUNDLE}"
+
+# Automatically sync to /Applications/AGYSpark.app so Spotlight / Dock / Finder always launch the latest build
+INSTALL_TARGET="/Applications/${APP_NAME}.app"
+if [[ "${AGYDESK_SKIP_APPLICATIONS_SYNC:-0}" != "1" && "${APP_BUNDLE}" != "${INSTALL_TARGET}" ]]; then
+    if [[ -w "/Applications" ]]; then
+        echo "Syncing ${APP_BUNDLE} -> ${INSTALL_TARGET}..."
+        rm -rf "${INSTALL_TARGET}"
+        cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
+        touch "${INSTALL_TARGET}"
+    else
+        echo "Note: /Applications is not writable; skipping automatic sync."
+    fi
+fi
 
 echo "Done! App bundle ready at: ${APP_BUNDLE}"

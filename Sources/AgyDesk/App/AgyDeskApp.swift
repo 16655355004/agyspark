@@ -44,13 +44,37 @@ struct AGYSparkApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1240, height: 800)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    state.updater.checkForUpdates(userInitiated: true)
+                }
+
+                Toggle("自动检查并预下载更新", isOn: Binding(
+                    get: { state.updater.autoCheckEnabled },
+                    set: { state.updater.autoCheckEnabled = $0 }
+                ))
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("新建对话") {
                     state.startNewConversation()
                 }
                 .keyboardShortcut("n", modifiers: .command)
+
+                Button("新建标签页") {
+                    state.addNewTab()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+
+                Button("关闭当前标签页") {
+                    state.closeTab(state.activeTabId)
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .disabled(state.tabs.count <= 1 || state.isStreaming)
+
+                Divider()
 
                 Button("快捷命令 (/)") {
                     state.triggerSlashCommandPalette()
@@ -63,12 +87,44 @@ struct AGYSparkApp: App {
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             }
 
-            CommandMenu("会话") {
+            CommandMenu("会话与联动") {
                 Button("停止生成") {
                     state.stopGeneration()
                 }
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(!state.isStreaming)
+
+                Button("开关多引擎联动") {
+                    state.toggleCollabMode()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(state.isStreaming)
+
+                Button("互换联动角色 (主控 ⇄ 执行)") {
+                    state.swapCollabRoles()
+                }
+                .keyboardShortcut("x", modifiers: [.command, .shift])
+                .disabled(state.isStreaming)
+
+                Button("切换左侧边栏") {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        state.isSidebarVisible.toggle()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+
+                Button("Git Diff 审阅面板") {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if state.showDiffInspector {
+                            state.showDiffInspector = false
+                        } else {
+                            state.openDiffInspector()
+                        }
+                    }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+
+                Divider()
 
                 Button("刷新会话列表") {
                     Task { await state.refreshSessionsList() }
@@ -87,7 +143,7 @@ struct AGYSparkApp: App {
                     state.notchSyncEnabled.toggle()
                 }
 
-                Button("重新连接 AGYSpark 引擎") {
+                Button("重新连接全部引擎") {
                     state.reconnect()
                 }
             }

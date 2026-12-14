@@ -3,28 +3,32 @@ import SwiftUI
 
 // MARK: - AI Brand & Visual Identity
 
-enum AIBrand: String, CaseIterable, Sendable {
+enum AIBrand: String, CaseIterable, Sendable, Codable {
     case gemini = "logo-gemini.png"
     case claude = "logo-claude.png"
+    case codex = "logo-codex.png"
 
     var displayName: String {
         switch self {
         case .gemini: return "Gemini"
         case .claude: return "Claude"
+        case .codex: return "Codex"
         }
     }
 
     var accentColor: Color {
         switch self {
-        case .gemini: return Color(red: 0.36, green: 0.72, blue: 1.0)
-        case .claude: return Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .gemini: return Color(red: 0.54, green: 0.71, blue: 0.97)   // Google Antigravity Blue #8AB4F8
+        case .claude: return Color(red: 0.87, green: 0.53, blue: 0.39)   // Refined Anthropic Terracotta
+        case .codex: return Color(red: 0.24, green: 0.82, blue: 0.62)    // Refined OpenAI Emerald
         }
     }
 
     var secondaryAccentColor: Color {
         switch self {
-        case .gemini: return Color(red: 0.52, green: 0.48, blue: 1.0)
-        case .claude: return Color(red: 0.96, green: 0.65, blue: 0.44)
+        case .gemini: return Color(red: 0.64, green: 0.58, blue: 0.98)
+        case .claude: return Color(red: 0.94, green: 0.68, blue: 0.49)
+        case .codex: return Color(red: 0.32, green: 0.70, blue: 0.94)
         }
     }
 
@@ -32,10 +36,212 @@ enum AIBrand: String, CaseIterable, Sendable {
         guard let raw = modelName?.lowercased(), !raw.isEmpty else {
             return .gemini
         }
+        if raw.contains("codex") || raw.contains("gpt") || raw.contains("openai") || raw.hasPrefix("o1") || raw.hasPrefix("o3") || raw.hasPrefix("o4") {
+            return .codex
+        }
         if raw.contains("claude") || raw.contains("opus") || raw.contains("sonnet") || raw.contains("haiku") || raw.contains("anthropic") {
             return .claude
         }
         return .gemini
+    }
+}
+
+// MARK: - Multi-Engine & Collaboration Models
+
+enum AgentProvider: String, CaseIterable, Identifiable, Sendable, Codable {
+    case agy
+    case codex
+    case claudeCode
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .agy: return "Antigravity (AGY)"
+        case .codex: return "OpenAI Codex"
+        case .claudeCode: return "Claude Code"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .agy: return "AGY"
+        case .codex: return "Codex"
+        case .claudeCode: return "Claude CLI"
+        }
+    }
+
+    var defaultBrand: AIBrand {
+        switch self {
+        case .agy: return .gemini
+        case .codex: return .codex
+        case .claudeCode: return .claude
+        }
+    }
+}
+
+enum CollabAgentChoice: String, CaseIterable, Identifiable, Sendable, Codable {
+    case agyGemini
+    case agyClaude
+    case codex
+    case claudeCode
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .agyGemini: return "Gemini (AGY)"
+        case .agyClaude: return "Claude (AGY)"
+        case .codex: return "Codex CLI"
+        case .claudeCode: return "Claude Code CLI"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .agyGemini: return "Gemini"
+        case .agyClaude: return "Claude"
+        case .codex: return "Codex"
+        case .claudeCode: return "Claude CLI"
+        }
+    }
+
+    var brand: AIBrand {
+        switch self {
+        case .agyGemini: return .gemini
+        case .agyClaude: return .claude
+        case .codex: return .codex
+        case .claudeCode: return .claude
+        }
+    }
+
+    var provider: AgentProvider {
+        switch self {
+        case .agyGemini, .agyClaude: return .agy
+        case .codex: return .codex
+        case .claudeCode: return .claudeCode
+        }
+    }
+}
+
+enum CollabWorkflowMode: String, CaseIterable, Identifiable, Sendable, Codable {
+    case planExecuteReview
+    case executeThenReview
+    case dualDebate
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .planExecuteReview: return "指挥 → 执行 → 审查闭环"
+        case .executeThenReview: return "直接执行 → 交叉审查"
+        case .dualDebate: return "双引擎平行会诊"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .planExecuteReview: return "指挥闭环"
+        case .executeThenReview: return "交叉审查"
+        case .dualDebate: return "平行会诊"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .planExecuteReview:
+            return "主控方规划派单 → 执行方动手改代码 → 自动提取 Git Diff 送审，未通过自动打回修复"
+        case .executeThenReview:
+            return "执行方直接完成任务 → 自动将改动 Diff 交给审查官验收，发现问题自动打回返工"
+        case .dualDebate:
+            return "两个引擎独立分析同一问题 → 主控方交叉对比并综合出最优最终方案"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .planExecuteReview: return "arrow.triangle.2.circlepath"
+        case .executeThenReview: return "checkmark.shield"
+        case .dualDebate: return "person.2.wave.2"
+        }
+    }
+}
+
+struct CollabConfig: Equatable, Sendable, Codable {
+    var isEnabled: Bool = false
+    var mode: CollabWorkflowMode = .planExecuteReview
+    var director: CollabAgentChoice = .agyGemini
+    var worker: CollabAgentChoice = .codex
+    var maxReviewRounds: Int = 2
+    var autoFixOnReject: Bool = true
+
+    mutating func swapRoles() {
+        let prev = director
+        director = worker
+        worker = prev
+    }
+}
+
+struct AgentHandoffInfo: Equatable, Sendable {
+    let fromLabel: String
+    let fromBrand: AIBrand
+    let toLabel: String
+    let toBrand: AIBrand
+    let stageTitle: String
+    let detail: String
+    let verdict: ReviewVerdict?
+}
+
+enum ReviewVerdict: String, Equatable, Sendable {
+    case approved
+    case changesRequested
+    case info
+}
+
+struct ExternalCLIStatus: Equatable, Sendable {
+    var binaryPath: String?
+    var version: String = ""
+    var isAvailable: Bool { binaryPath != nil }
+}
+
+// MARK: - Git Workspace & Checkpoint Models
+
+struct GitFileChange: Identifiable, Equatable, Sendable {
+    let path: String
+    let statusCode: String // "M", "A", "D", "??", "R"
+    let additions: Int
+    let deletions: Int
+
+    var id: String { path }
+    var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
+}
+
+struct GitWorkspaceStatus: Equatable, Sendable {
+    let isGitRepo: Bool
+    let branchName: String
+    let changes: [GitFileChange]
+    let updatedAt: Date
+
+    static let empty = GitWorkspaceStatus(isGitRepo: false, branchName: "", changes: [], updatedAt: Date())
+}
+
+struct GitCheckpoint: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let label: String
+    let commitOrStashRef: String
+    let branchName: String
+    let createdAt: Date
+    let changedFileCount: Int
+}
+
+struct WorkspaceFileEntry: Identifiable, Equatable, Sendable {
+    let relativePath: String
+    let fullPath: String
+    var id: String { relativePath }
+    var fileName: String { URL(fileURLWithPath: relativePath).lastPathComponent }
+    var directoryHint: String {
+        let dir = URL(fileURLWithPath: relativePath).deletingLastPathComponent().path
+        return (dir == "." || dir.isEmpty) ? "" : dir
     }
 }
 
@@ -245,6 +451,8 @@ struct ACPToolCallItem: Identifiable, Equatable, Sendable {
     var isCreatingFile: Bool
     let startedAt: Date
     var endedAt: Date?
+    var rawArguments: String = ""
+    var outputSummary: String = ""
 
     var compactLabel: String {
         if !detail.isEmpty {
@@ -400,6 +608,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         case assistant
         case error
         case system
+        case handoff
     }
 
     let id: UUID
@@ -412,6 +621,9 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     var changedFiles: [ChangedFileRecord]
     var attachments: [ChatAttachment]
     var modelName: String
+    var agentRoleBadge: String?
+    var brandOverride: AIBrand?
+    var handoff: AgentHandoffInfo?
     let timestamp: Date
     var isStreaming: Bool
     var isThinkingActive: Bool
@@ -426,6 +638,9 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         changedFiles: [ChangedFileRecord] = [],
         attachments: [ChatAttachment] = [],
         modelName: String = "",
+        agentRoleBadge: String? = nil,
+        brandOverride: AIBrand? = nil,
+        handoff: AgentHandoffInfo? = nil,
         timestamp: Date = Date(),
         isStreaming: Bool = false,
         isThinkingActive: Bool = false,
@@ -441,6 +656,9 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         self.changedFiles = changedFiles
         self.attachments = attachments
         self.modelName = modelName
+        self.agentRoleBadge = agentRoleBadge
+        self.brandOverride = brandOverride
+        self.handoff = handoff
         self.timestamp = timestamp
         self.isStreaming = isStreaming
         self.isThinkingActive = isThinkingActive

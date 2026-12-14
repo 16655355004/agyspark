@@ -218,7 +218,17 @@ enum MarkdownParser {
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        if let parsed = try? AttributedString(markdown: text, options: options) {
+        if var parsed = try? AttributedString(markdown: text, options: options) {
+            for run in parsed.runs {
+                if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+                    parsed[run.range].font = .system(size: 12.6, weight: .regular, design: .monospaced)
+                    parsed[run.range].foregroundColor = Color(red: 0.86, green: 0.90, blue: 0.97)
+                    parsed[run.range].backgroundColor = Color.white.opacity(0.08)
+                }
+                if run.link != nil {
+                    parsed[run.range].foregroundColor = DeskTheme.blue
+                }
+            }
             return parsed
         }
         return AttributedString(text)

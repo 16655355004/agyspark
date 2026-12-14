@@ -7,3 +7,4 @@ AGYSpark.app/
 *.sha256
 .swiftpm/
 xcuserdata/
+.openbitfun/
