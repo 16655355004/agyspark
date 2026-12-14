@@ -222,7 +222,7 @@ struct AGYSparkApp: App {
                 Menu("外观主题") {
                     ForEach(AppAppearanceMode.allCases) { mode in
                         Button {
-                            state.appearanceMode = mode
+                            state.setAppearanceModeAnimated(mode)
                         } label: {
                             if state.appearanceMode == mode {
                                 Label(mode.title, systemImage: "checkmark")

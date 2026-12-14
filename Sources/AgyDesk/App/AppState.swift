@@ -393,6 +393,15 @@ final class AppState: ObservableObject {
         (modelOption?.options ?? []).filter { AIBrand.resolve(modelName: $0.value) == .claude }
     }
 
+    var effectiveIsDarkAppearance: Bool {
+        switch appearanceMode {
+        case .dark: return true
+        case .light: return false
+        case .system:
+            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+    }
+
     func applyAppearanceMode() {
         switch appearanceMode {
         case .dark:
@@ -402,13 +411,39 @@ final class AppState: ObservableObject {
         case .system:
             NSApp.appearance = nil
         }
+        for win in NSApp.windows {
+            win.backgroundColor = DeskTheme.windowBackgroundNSColor
+        }
+    }
+
+    func setAppearanceModeAnimated(_ newMode: AppAppearanceMode) {
+        guard newMode != appearanceMode else { return }
+        let currentIsDark = effectiveIsDarkAppearance
+        let targetIsDark: Bool = {
+            switch newMode {
+            case .dark: return true
+            case .light: return false
+            case .system:
+                let sysDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+                return sysDark
+            }
+        }()
+
+        if currentIsDark == targetIsDark {
+            appearanceMode = newMode
+            liveStatusText = "外观已切换：\(newMode.title)"
+            return
+        }
+
+        ThemeSplitTransitionAnimator.performTransition(targetIsDark: targetIsDark) { [weak self] in
+            self?.appearanceMode = newMode
+            self?.liveStatusText = "外观已切换：\(newMode.title)"
+        }
     }
 
     func cycleAppearanceMode() {
-        let all = AppAppearanceMode.allCases
-        let idx = all.firstIndex(of: appearanceMode) ?? 0
-        appearanceMode = all[(idx + 1) % all.count]
-        liveStatusText = "外观已切换：\(appearanceMode.title)"
+        let next: AppAppearanceMode = effectiveIsDarkAppearance ? .light : .dark
+        setAppearanceModeAnimated(next)
     }
 
     var shouldShowMainChatWorkspace: Bool {

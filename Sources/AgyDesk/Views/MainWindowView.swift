@@ -19,31 +19,11 @@ struct MainWindowView: View {
                     }
                     .frame(width: sidebarWidth)
 
-                    // Crisp 1px draggable splitter between Left Sidebar & Center Canvas
-                    Rectangle()
-                        .fill(DeskTheme.hairline)
-                        .frame(width: 1)
-                        .overlay(
-                            Color.clear
-                                .frame(width: 6)
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                                }
-                                .gesture(
-                                    DragGesture(minimumDistance: 1)
-                                        .onChanged { value in
-                                            if dragStartSidebarWidth == nil {
-                                                dragStartSidebarWidth = sidebarWidth
-                                            }
-                                            let proposed = (dragStartSidebarWidth ?? 252) + value.translation.width
-                                            sidebarWidth = min(340, max(210, proposed))
-                                        }
-                                        .onEnded { _ in
-                                            dragStartSidebarWidth = nil
-                                        }
-                                )
-                        )
+                    // Invisible 6pt draggable resize edge (zero harsh vertical line; subtle hover cue only when resizing)
+                    SidebarResizeHandle(
+                        sidebarWidth: $sidebarWidth,
+                        dragStartSidebarWidth: $dragStartSidebarWidth
+                    )
                 }
 
                 // Center Workspace + Optional Right Inspector (both start flush at y = 0!)
@@ -155,6 +135,49 @@ struct MainWindowView: View {
             state.appearanceMode == .dark ? .dark : (state.appearanceMode == .light ? .light : nil)
         )
         .frame(minWidth: 980, minHeight: 640)
+    }
+}
+
+// MARK: - Seamless Invisible Sidebar Resize Handle (Reveals Subtle Cue Only on Hover)
+
+private struct SidebarResizeHandle: View {
+    @Binding var sidebarWidth: CGFloat
+    @Binding var dragStartSidebarWidth: CGFloat?
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+                .frame(width: 6)
+            if isHovered || dragStartSidebarWidth != nil {
+                Rectangle()
+                    .fill(DeskTheme.blue.opacity(0.45))
+                    .frame(width: 1.5)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: 0) // Zero layout width so Sidebar & Main Canvas sit seamlessly edge-to-edge!
+        .zIndex(5)
+        .contentShape(Rectangle().inset(by: -3))
+        .onHover { inside in
+            withAnimation(.easeInOut(duration: 0.14)) {
+                isHovered = inside
+            }
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    if dragStartSidebarWidth == nil {
+                        dragStartSidebarWidth = sidebarWidth
+                    }
+                    let proposed = (dragStartSidebarWidth ?? 252) + value.translation.width
+                    sidebarWidth = min(340, max(210, proposed))
+                }
+                .onEnded { _ in
+                    dragStartSidebarWidth = nil
+                }
+        )
     }
 }
 

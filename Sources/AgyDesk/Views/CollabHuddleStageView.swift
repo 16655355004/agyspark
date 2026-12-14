@@ -29,11 +29,11 @@ struct CollabHuddleStageView: View {
                             .tracking(-0.35)
                             .foregroundStyle(DeskTheme.textPrimary)
 
-                        Text("把任务丢给它们——它们会先互相提问、分工写代码、交叉审查，最后直接把干净的最终结果交给你")
+                        Text("把任务丢给它们——先互相提问、分工写代码与审查，最后只把干净结果交给你")
                             .font(.system(size: 12.2))
                             .foregroundStyle(DeskTheme.textSecondary)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 520)
+                            .frame(maxWidth: 580)
                     }
 
                     ComposerView(isCenteredHero: true, state: state)
