@@ -12,11 +12,16 @@ struct DiffInspectorView: View {
     @State private var confirmRevertFile: String?
     @State private var confirmRestoreCheckpoint: GitCheckpoint?
     @State private var copiedDiff = false
+    @State private var verifyCmdDraft: String = ""
+    @State private var selectedRulePath: String? = nil
+    @State private var ruleEditorText: String = ""
+    @State private var ruleSavedBanner: Bool = false
 
     enum Section: String, CaseIterable {
         case diff = "Changes"
         case files = "Files"
         case checkpoints = "Snapshots"
+        case rules = "Rules"
     }
 
     private var filteredWorkspaceFiles: [WorkspaceFileEntry] {
@@ -47,9 +52,19 @@ struct DiffInspectorView: View {
                 filesBrowserView
             case .checkpoints:
                 checkpointsView
+            case .rules:
+                rulesAndVerifyView
             }
         }
-        .frame(width: 380)
+        .frame(width: 392)
+        .onAppear {
+            verifyCmdDraft = state.verifyCommand
+            loadInitialRuleSelection()
+        }
+        .onChange(of: state.workingDirectory) { _, _ in
+            verifyCmdDraft = state.verifyCommand
+            loadInitialRuleSelection()
+        }
         .background(DeskTheme.sidebarBackground)
         .overlay(alignment: .leading) {
             Rectangle().fill(DeskTheme.hairline).frame(width: 0.8)
@@ -171,6 +186,7 @@ struct DiffInspectorView: View {
                     case .diff: return state.gitStatus.changes.count
                     case .files: return state.workspaceFiles.count
                     case .checkpoints: return state.checkpoints.count
+                    case .rules: return state.projectRuleFiles.filter(\.exists).count
                     }
                 }()
                 Button {
@@ -474,6 +490,226 @@ struct DiffInspectorView: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Tab 4: Auto-Verify Gate, Project Rules (`AGENTS.md` / `CLAUDE.md`) & Prompt Snippets
+
+    private var rulesAndVerifyView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. Auto-Verify Build / Test Command Gate
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Label("自动编译/测试验证", systemImage: "checkmark.circle")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                        Spacer()
+                        Button {
+                            state.saveVerifyCommand(verifyCmdDraft)
+                            state.runManualVerify()
+                        } label: {
+                            HStack(spacing: 4) {
+                                if state.isRunningVerify {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.55)
+                                } else {
+                                    Image(systemName: "play.fill").font(.system(size: 8.5))
+                                }
+                                Text(state.isRunningVerify ? "验证中…" : "立即验证")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.black.opacity(0.9))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.textPrimary))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.isRunningVerify || verifyCmdDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    HStack(spacing: 6) {
+                        TextField("如 swift build / npm run build / pytest", text: $verifyCmdDraft)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.2, design: .monospaced))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(DeskTheme.windowBackground)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeskTheme.hairline, lineWidth: 0.7))
+                            )
+                            .onSubmit {
+                                state.saveVerifyCommand(verifyCmdDraft)
+                            }
+
+                        Button("保存") {
+                            state.saveVerifyCommand(verifyCmdDraft)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(DeskTheme.blue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5.5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.12)))
+                    }
+
+                    if let res = state.lastVerifyResult {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(res.succeeded ? "✅ 验证通过" : "❌ 验证失败 (exit \(res.exitCode))")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(res.succeeded ? DeskTheme.green : DeskTheme.red)
+                                Spacer()
+                                Text(String(format: "%.1fs", res.durationSeconds))
+                                    .font(.system(size: 9.8, design: .monospaced))
+                                    .foregroundStyle(DeskTheme.textTertiary)
+                            }
+                            if !res.outputTail.isEmpty {
+                                ScrollView {
+                                    Text(res.outputTail)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(DeskTheme.textSecondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 96)
+                                .padding(6)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.codeBackground))
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .deskGlassCard(cornerRadius: 9)
+
+                // 2. Project Rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Label("项目规则文件", systemImage: "doc.badge.gearshape")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                        Spacer()
+                        if ruleSavedBanner {
+                            Text("已保存")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DeskTheme.green)
+                        }
+                        if let path = selectedRulePath {
+                            Button("保存文件") {
+                                if WorkspaceVerifyService.saveRuleFile(ruleEditorText, to: path) {
+                                    state.refreshVerifyAndRulesForCurrentWorkspace()
+                                    ruleSavedBanner = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        ruleSavedBanner = false
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(DeskTheme.blue)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.12)))
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        ForEach(state.projectRuleFiles) { rf in
+                            let sel = selectedRulePath == rf.fullPath
+                            Button {
+                                selectedRulePath = rf.fullPath
+                                ruleEditorText = WorkspaceVerifyService.readRuleFile(at: rf.fullPath)
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Circle()
+                                        .fill(rf.exists ? DeskTheme.green : DeskTheme.textTertiary.opacity(0.3))
+                                        .frame(width: 5, height: 5)
+                                    Text(rf.fileName)
+                                        .font(.system(size: 9.8, weight: sel ? .semibold : .regular, design: .monospaced))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(sel ? DeskTheme.textPrimary : DeskTheme.textSecondary)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(sel ? DeskTheme.surfaceSelected : Color.white.opacity(0.035))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if selectedRulePath != nil {
+                        TextEditor(text: $ruleEditorText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .frame(height: 150)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(DeskTheme.codeBackground)
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(DeskTheme.hairline, lineWidth: 0.7))
+                            )
+                    }
+                }
+                .padding(10)
+                .deskGlassCard(cornerRadius: 9)
+
+                // 3. Curated Engineering Prompt Snippets
+                VStack(alignment: .leading, spacing: 7) {
+                    Label("常用工程指令模板", systemImage: "text.badge.star")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textPrimary)
+
+                    let templates: [(title: String, prompt: String)] = [
+                        ("安全与权限漏洞审计", "请对当前项目核心模块进行安全审计，重点检查命令注入、路径穿越、凭据泄露与权限边界问题，并给出具体修复代码。"),
+                        ("并发与内存泄漏体检", "扫描当前代码中的异步任务、Actor 隔离、闭包捕获与生命周期管理，指出潜在竞态条件或内存泄漏。"),
+                        ("补全核心单元测试", "分析当前工作区最核心的业务逻辑模块，补充高价值边界单元测试并运行验证通过。"),
+                        ("架构重构与解耦对比", "评估当前项目架构的可维护性，给出 2 套具体的重构方案并对比优缺点与迁移风险。")
+                    ]
+
+                    ForEach(templates, id: \.title) { item in
+                        Button {
+                            state.draftText = item.prompt
+                            state.focusSlashTrigger += 1
+                        } label: {
+                            HStack {
+                                Text(item.title)
+                                    .font(.system(size: 11.4, weight: .medium))
+                                    .foregroundStyle(DeskTheme.textPrimary)
+                                Spacer()
+                                Image(systemName: "arrow.up.left")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(DeskTheme.textTertiary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(DeskTheme.windowBackground.opacity(0.65))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(DeskTheme.hairline, lineWidth: 0.6))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .deskGlassCard(cornerRadius: 9)
+            }
+            .padding(10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func loadInitialRuleSelection() {
+        let hit = state.projectRuleFiles.first(where: \.exists) ?? state.projectRuleFiles.first
+        selectedRulePath = hit?.fullPath
+        if let p = hit?.fullPath {
+            ruleEditorText = WorkspaceVerifyService.readRuleFile(at: p)
+        }
     }
 
     private var nonGitEmptyView: some View {

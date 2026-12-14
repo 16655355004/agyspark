@@ -49,22 +49,39 @@ final class AppState: ObservableObject {
     @Published private(set) var codexStatus = ExternalCLIStatus()
     @Published private(set) var claudeCodeStatus = ExternalCLIStatus()
     @Published var selectedCodexModel: String = "default"
+    @Published var selectedCodexEffort: String = "high"
     @Published var selectedClaudeCodeModel: String = "default"
+    @Published var preferredAgyGeminiModelId: String = ""
+    @Published var preferredAgyClaudeModelId: String = ""
+    @Published var preferClaudeCLIForTrio: Bool = false
     @Published private(set) var activeCodexThreadId: String?
     @Published private(set) var activeClaudeSessionId: String?
 
     static let codexModelChoices: [(value: String, name: String, desc: String)] = [
-        ("default", "Codex 默认模型", "跟随 ~/.codex/config.toml 配置"),
+        ("default", "Codex 默认", "跟随 ~/.codex/config.toml 配置"),
         ("gpt-5.4", "GPT-5.4", "旗舰综合推理与代码生成"),
-        ("gpt-5.3-codex", "GPT-5.3 Codex", "专为工程编码与重构优化"),
-        ("o3", "o3", "高深度复杂推理模型")
+        ("gpt-5.4-mini", "GPT-5.4 Mini", "轻量极速编码与脚本处理"),
+        ("gpt-5.3-codex", "GPT-5.3 Codex", "专为工程编码与大规模重构优化"),
+        ("gpt-5.2-codex", "GPT-5.2 Codex", "经典稳定版工程编码模型"),
+        ("o3", "o3", "高深度复杂推理与算法攻坚"),
+        ("o4-mini", "o4-mini", "快速高性价比推理")
+    ]
+
+    static let codexEffortChoices: [(value: String, name: String)] = [
+        ("default", "默认"),
+        ("low", "Low"),
+        ("medium", "Med"),
+        ("high", "High"),
+        ("xhigh", "XHigh")
     ]
 
     static let claudeCodeModelChoices: [(value: String, name: String, desc: String)] = [
         ("default", "Claude Code 默认", "跟随 Claude CLI 默认配置"),
-        ("sonnet", "Claude Sonnet", "速度与编程质量均衡"),
-        ("opus", "Claude Opus", "最强架构与复杂推理"),
-        ("haiku", "Claude Haiku", "轻量极速响应")
+        ("sonnet", "Claude Sonnet", "速度与编程质量均衡（推荐）"),
+        ("opus", "Claude Opus", "最强架构与严苛审查推理"),
+        ("haiku", "Claude Haiku", "轻量极速响应"),
+        ("claude-sonnet-4-6", "Claude Sonnet 4.6", "指定 Sonnet 4.6 精确型号"),
+        ("claude-opus-4-6", "Claude Opus 4.6", "指定 Opus 4.6 精确型号")
     ]
 
     // MARK: - Multi-Agent Collaboration (联动编排)
@@ -79,6 +96,20 @@ final class AppState: ObservableObject {
     @Published private(set) var activeCollabSpeaker: CollabAgentChoice? = nil
     @Published private(set) var activeCollabSpeechSnippet: String = ""
     @Published private(set) var collabJustCompleted: Bool = false
+    @Published private(set) var pendingInterjections: [String] = []
+
+    // MARK: - Appearance & Menu Bar Behavior
+    @Published var appearanceMode: AppAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: appearanceModeKey)
+            applyAppearanceMode()
+        }
+    }
+    @Published var keepRunningInMenuBar: Bool {
+        didSet {
+            UserDefaults.standard.set(keepRunningInMenuBar, forKey: keepInMenuBarKey)
+        }
+    }
 
     // MARK: - Multi-Tab Workspace Sessions
     @Published private(set) var tabs: [WorkspaceTab] = []
@@ -94,7 +125,7 @@ final class AppState: ObservableObject {
     @Published private(set) var isSwitchingSession: Bool = false
     @Published var sidebarSearchText: String = ""
 
-    // MARK: - Git Diff Inspector, Checkpoints & @file Index
+    // MARK: - Git Diff Inspector, Checkpoints, Auto-Verify & Rules
     @Published var showDiffInspector: Bool = false
     @Published private(set) var gitStatus: GitWorkspaceStatus = .empty
     @Published private(set) var gitDiffText: String = ""
@@ -102,6 +133,10 @@ final class AppState: ObservableObject {
     @Published private(set) var isRefreshingGit: Bool = false
     @Published private(set) var checkpoints: [GitCheckpoint] = []
     @Published private(set) var workspaceFiles: [WorkspaceFileEntry] = []
+    @Published var verifyCommand: String = ""
+    @Published private(set) var lastVerifyResult: VerifyRunResult? = nil
+    @Published private(set) var isRunningVerify: Bool = false
+    @Published private(set) var projectRuleFiles: [ProjectRuleFile] = []
 
     // MARK: - ACP Controls (Model / Thinking Depth / Mode / Sandbox)
     @Published private(set) var configOptions: [ACPConfigOption] = []
@@ -164,6 +199,9 @@ final class AppState: ObservableObject {
     private let sandboxKey = "com.dwh.AgyDesk.sandboxEnabled"
     private let notchSyncKey = "com.dwh.AgyDesk.notchSyncEnabled"
     private let collabConfigKey = "com.dwh.AgyDesk.collabConfig"
+    private let appearanceModeKey = "com.dwh.AgyDesk.appearanceMode"
+    private let keepInMenuBarKey = "com.dwh.AgyDesk.keepRunningInMenuBar"
+    private let verifyCommandPrefix = "com.dwh.AgyDesk.verifyCmd."
 
     init() {
         let initialDir = URL(fileURLWithPath: NSHomeDirectory())
@@ -178,6 +216,17 @@ final class AppState: ObservableObject {
             self.notchSyncEnabled = true
         } else {
             self.notchSyncEnabled = UserDefaults.standard.bool(forKey: notchSyncKey)
+        }
+        if let rawTheme = UserDefaults.standard.string(forKey: appearanceModeKey),
+           let parsedTheme = AppAppearanceMode(rawValue: rawTheme) {
+            self.appearanceMode = parsedTheme
+        } else {
+            self.appearanceMode = .dark
+        }
+        if UserDefaults.standard.object(forKey: keepInMenuBarKey) == nil {
+            self.keepRunningInMenuBar = true
+        } else {
+            self.keepRunningInMenuBar = UserDefaults.standard.bool(forKey: keepInMenuBarKey)
         }
 
         if let savedCollabData = UserDefaults.standard.data(forKey: collabConfigKey),
@@ -277,6 +326,9 @@ final class AppState: ObservableObject {
 
     var isComposerReady: Bool {
         if collabConfig.isEnabled {
+            if collabConfig.mode.isTrioMode {
+                return connectionState == .ready || codexStatus.isAvailable || claudeCodeStatus.isAvailable
+            }
             return isAgentChoiceAvailable(collabConfig.director) && isAgentChoiceAvailable(collabConfig.worker)
         }
         switch activeProvider {
@@ -284,6 +336,79 @@ final class AppState: ObservableObject {
         case .codex: return codexStatus.isAvailable
         case .claudeCode: return claudeCodeStatus.isAvailable
         }
+    }
+
+    /// Concrete model badge displayed directly under each Blob Mascot on the Huddle Stage.
+    func activeModelBadge(for brand: AIBrand) -> String {
+        switch brand {
+        case .gemini:
+            if let opt = modelOption {
+                if !preferredAgyGeminiModelId.isEmpty,
+                   let hit = opt.options.first(where: { $0.value == preferredAgyGeminiModelId }) {
+                    return hit.name
+                }
+                if let current = opt.options.first(where: { $0.value == opt.currentValue }),
+                   AIBrand.resolve(modelName: current.value) == .gemini {
+                    return current.name
+                }
+                if let first = opt.options.first(where: { AIBrand.resolve(modelName: $0.value) == .gemini }) {
+                    return first.name
+                }
+            }
+            return "Gemini"
+
+        case .codex:
+            if !codexStatus.isAvailable { return "未安装 CLI" }
+            let base = Self.codexModelChoices.first(where: { $0.value == selectedCodexModel })?.name ?? selectedCodexModel
+            if selectedCodexEffort != "default" && !selectedCodexEffort.isEmpty {
+                return "\(base) · \(selectedCodexEffort)"
+            }
+            return base
+
+        case .claude:
+            if preferClaudeCLIForTrio && claudeCodeStatus.isAvailable {
+                return Self.claudeCodeModelChoices.first(where: { $0.value == selectedClaudeCodeModel })?.name ?? selectedClaudeCodeModel
+            }
+            if let opt = modelOption {
+                if !preferredAgyClaudeModelId.isEmpty,
+                   let hit = opt.options.first(where: { $0.value == preferredAgyClaudeModelId }) {
+                    return hit.name
+                }
+                if let first = opt.options.first(where: { AIBrand.resolve(modelName: $0.value) == .claude }) {
+                    return first.name
+                }
+            }
+            if claudeCodeStatus.isAvailable {
+                return Self.claudeCodeModelChoices.first(where: { $0.value == selectedClaudeCodeModel })?.name ?? selectedClaudeCodeModel
+            }
+            return "Claude"
+        }
+    }
+
+    var agyGeminiModels: [ACPConfigChoice] {
+        (modelOption?.options ?? []).filter { AIBrand.resolve(modelName: $0.value) == .gemini }
+    }
+
+    var agyClaudeModels: [ACPConfigChoice] {
+        (modelOption?.options ?? []).filter { AIBrand.resolve(modelName: $0.value) == .claude }
+    }
+
+    func applyAppearanceMode() {
+        switch appearanceMode {
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .system:
+            NSApp.appearance = nil
+        }
+    }
+
+    func cycleAppearanceMode() {
+        let all = AppAppearanceMode.allCases
+        let idx = all.firstIndex(of: appearanceMode) ?? 0
+        appearanceMode = all[(idx + 1) % all.count]
+        liveStatusText = "外观已切换：\(appearanceMode.title)"
     }
 
     var shouldShowMainChatWorkspace: Bool {
@@ -351,6 +476,7 @@ final class AppState: ObservableObject {
     func bootstrap() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        applyAppearanceMode()
         updater.onBeforeRelaunchTerminate = { [weak self] in
             self?.shutdownSync()
         }
@@ -684,6 +810,7 @@ final class AppState: ObservableObject {
         let (status, files) = await (statusTask, filesTask)
         self.gitStatus = status
         self.workspaceFiles = files
+        refreshVerifyAndRulesForCurrentWorkspace()
 
         if showDiffInspector {
             let targetFile = selectedDiffFilePath.flatMap { path in
@@ -739,6 +866,72 @@ final class AppState: ObservableObject {
             liveStatusText = ok ? "已回滚至快照：\(checkpoint.label)" : "回滚快照失败"
             await refreshGitAndFiles()
         }
+    }
+
+    // MARK: - Auto-Verify Build Gate, Rules & Context Compaction
+
+    func refreshVerifyAndRulesForCurrentWorkspace() {
+        let cwd = workingDirectory.path
+        let key = verifyCommandPrefix + cwd
+        if let saved = UserDefaults.standard.string(forKey: key) {
+            verifyCommand = saved
+        } else {
+            verifyCommand = WorkspaceVerifyService.detectDefaultCommand(cwd: cwd)
+        }
+        projectRuleFiles = WorkspaceVerifyService.scanRuleFiles(cwd: cwd)
+    }
+
+    func saveVerifyCommand(_ cmd: String) {
+        verifyCommand = cmd
+        UserDefaults.standard.set(cmd, forKey: verifyCommandPrefix + workingDirectory.path)
+    }
+
+    func runManualVerify() {
+        let cmd = verifyCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty, !isRunningVerify else { return }
+        isRunningVerify = true
+        liveStatusText = "正在运行验证：\(cmd)…"
+        Task {
+            let res = await WorkspaceVerifyService.runVerify(command: cmd, cwd: workingDirectory.path)
+            self.lastVerifyResult = res
+            self.isRunningVerify = false
+            self.liveStatusText = res.succeeded
+                ? "✅ 验证通过（\(String(format: "%.1fs", res.durationSeconds))）"
+                : "❌ 验证失败（exit \(res.exitCode)）"
+        }
+    }
+
+    func compactCurrentConversation() {
+        guard let agyPath = agyBinaryPath, let sid = activeSessionId, !isStreaming else {
+            liveStatusText = "当前会话暂不支持压缩"
+            return
+        }
+        liveStatusText = "正在压缩会话上下文…"
+        Task {
+            let res = await AgyCLIService.compactConversation(agyPath: agyPath, sessionId: sid)
+            if res.ok {
+                liveStatusText = "上下文压缩完成"
+                try? await openExistingSession(sessionId: sid, cwd: workingDirectory.path)
+            } else {
+                liveStatusText = res.message.isEmpty ? "上下文压缩失败" : "压缩失败：\(String(res.message.prefix(80)))"
+            }
+        }
+    }
+
+    func submitInterjection(_ rawText: String) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isStreaming, collabConfig.isEnabled else { return }
+        pendingInterjections.append(trimmed)
+        liveStatusText = "已收到你的插话，下一轮立即生效！"
+        appendHandoffCard(
+            fromLabel: "你（中途插话）",
+            fromBrand: .gemini,
+            toLabel: "小团子们",
+            toBrand: .codex,
+            stageTitle: "收到主人插话补充",
+            detail: trimmed,
+            verdict: .info
+        )
     }
 
     // MARK: - CLI Installation (Explicit User Consent Only)
@@ -1008,6 +1201,11 @@ final class AppState: ObservableObject {
 
     func sendCurrentDraft() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isStreaming && collabConfig.isEnabled && !trimmed.isEmpty {
+            draftText = ""
+            submitInterjection(trimmed)
+            return
+        }
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isStreaming else { return }
         guard isComposerReady else { return }
 
@@ -1155,17 +1353,25 @@ final class AppState: ObservableObject {
 
     private func startCollabTurn(userPrompt: String, attachments: [ChatAttachment]) {
         let cfg = collabConfig
-        guard isAgentChoiceAvailable(cfg.director), isAgentChoiceAvailable(cfg.worker) else {
-            messages.append(ChatMessage(
-                role: .error,
-                text: "协作引擎尚未就绪，请检查 \(cfg.director.displayName) 与 \(cfg.worker.displayName) 的 CLI 状态。"
-            ))
-            return
+        if !cfg.mode.isTrioMode {
+            guard isAgentChoiceAvailable(cfg.director), isAgentChoiceAvailable(cfg.worker) else {
+                messages.append(ChatMessage(
+                    role: .error,
+                    text: "协作引擎尚未就绪，请检查 \(cfg.director.displayName) 与 \(cfg.worker.displayName) 的 CLI 状态。"
+                ))
+                return
+            }
+        } else {
+            guard isComposerReady else {
+                messages.append(ChatMessage(role: .error, text: "暂无可用引擎执行铁三角协同，请检查 CLI 连接状态。"))
+                return
+            }
         }
 
         wasCanceledByUser = false
         pendingPermission = nil
         collabJustCompleted = false
+        pendingInterjections = []
         activeCollabSpeaker = nil
         activeCollabSpeechSnippet = ""
         activeTurnStartedAt = Date().timeIntervalSince1970
@@ -1181,7 +1387,7 @@ final class AppState: ObservableObject {
             let expandedPrompt = await self.expandSpecialMentions(in: userPrompt)
 
             // Auto-create non-destructive Git Checkpoint before collaborative edits
-            if cfg.mode != .dualDebate,
+            if cfg.mode != .dualDebate && cfg.mode != .trioRoundtable,
                let cp = await GitWorkspaceService.createCheckpoint(cwd: self.workingDirectory.path, label: "联动前快照 · \(String(userPrompt.prefix(20)))") {
                 self.checkpoints.insert(cp, at: 0)
                 if self.checkpoints.count > 12 {
@@ -1191,6 +1397,18 @@ final class AppState: ObservableObject {
 
             do {
                 switch cfg.mode {
+                case .trioPipeline:
+                    try await self.runTrioPipelineWorkflow(
+                        userPrompt: expandedPrompt,
+                        attachments: attachments,
+                        cfg: cfg
+                    )
+                case .trioRoundtable:
+                    try await self.runTrioRoundtableWorkflow(
+                        userPrompt: expandedPrompt,
+                        attachments: attachments,
+                        cfg: cfg
+                    )
                 case .planExecuteReview:
                     try await self.runPlanExecuteReviewLoop(
                         userPrompt: expandedPrompt,
@@ -1224,6 +1442,214 @@ final class AppState: ObservableObject {
                 self.collabPhaseLabel = ""
             }
         }
+    }
+
+    private func resolveTrioRoles() -> (planner: CollabAgentChoice, coder: CollabAgentChoice, reviewer: CollabAgentChoice) {
+        let planner: CollabAgentChoice = connectionState == .ready ? .agyGemini : (codexStatus.isAvailable ? .codex : .claudeCode)
+        let coder: CollabAgentChoice = codexStatus.isAvailable ? .codex : (connectionState == .ready ? .agyGemini : .claudeCode)
+        let reviewer: CollabAgentChoice = {
+            if preferClaudeCLIForTrio && claudeCodeStatus.isAvailable { return .claudeCode }
+            if connectionState == .ready { return .agyClaude }
+            if claudeCodeStatus.isAvailable { return .claudeCode }
+            return planner
+        }()
+        return (planner, coder, reviewer)
+    }
+
+    /// 3-Blob Trio Pipeline: Gemini (Architect) -> Codex (Coder + Auto-Verify Self-Heal) -> Claude (Reviewer & Final Delivery)
+    private func runTrioPipelineWorkflow(
+        userPrompt: String,
+        attachments: [ChatAttachment],
+        cfg: CollabConfig
+    ) async throws {
+        let roles = resolveTrioRoles()
+
+        // Stage 1: Gemini plans architecture
+        collabPhaseLabel = "1/3 \(roles.planner.shortName) 架构拆解与派单"
+        let planPrompt = CollabPrompts.directorPlanPrompt(
+            userRequest: userPrompt,
+            workerName: roles.coder.displayName,
+            cwd: workingDirectory.path
+        )
+        let planText = try await runAgentStep(
+            choice: roles.planner,
+            roleBadge: "架构总监 · 规划拆解",
+            prompt: planPrompt,
+            attachments: attachments,
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: roles.planner,
+            to: roles.coder,
+            stageTitle: "架构方案已定 → 编码落地",
+            detail: "\(roles.planner.shortName) 完成规划，交由 \(roles.coder.shortName) 动手实现",
+            verdict: .info
+        )
+
+        // Stage 2: Codex codes + Auto-Verify self-heal
+        collabPhaseLabel = "2/3 \(roles.coder.shortName) 编码实现"
+        let execPrompt = CollabPrompts.workerExecutePrompt(
+            userRequest: userPrompt,
+            directorPlan: planText,
+            directorName: roles.planner.displayName
+        )
+        var workerReport = try await runAgentStep(
+            choice: roles.coder,
+            roleBadge: "主力开发 · 编码落地",
+            prompt: execPrompt,
+            attachments: [],
+            readOnlyHint: false
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        let (healedReport, verifyRes) = try await runAutoVerifyAndSelfHeal(
+            userPrompt: userPrompt,
+            worker: roles.coder,
+            currentReport: workerReport,
+            cfg: cfg
+        )
+        workerReport = healedReport
+
+        // Stage 3: Claude reviews Diff + Verify result & delivers final card (with rework loop)
+        var reviewCfg = cfg
+        reviewCfg.director = roles.reviewer
+        reviewCfg.worker = roles.coder
+        try await runReviewAndFixLoop(
+            userPrompt: userPrompt,
+            initialWorkerReport: workerReport,
+            initialVerifyResult: verifyRes,
+            cfg: reviewCfg
+        )
+    }
+
+    /// 3-Blob Trio Roundtable Debate: Gemini -> Codex -> Claude (all 3 question & challenge each other, Claude synthesizes final verdict!)
+    private func runTrioRoundtableWorkflow(
+        userPrompt: String,
+        attachments: [ChatAttachment],
+        cfg: CollabConfig
+    ) async throws {
+        let roles = resolveTrioRoles()
+
+        collabPhaseLabel = "1/3 \(roles.planner.shortName) 抛砖引玉并提问"
+        let geminiText = try await runAgentStep(
+            choice: roles.planner,
+            roleBadge: "Gemini · 架构视角与提问",
+            prompt: CollabPrompts.trioRoundtableGeminiPrompt(userRequest: userPrompt),
+            attachments: attachments,
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: roles.planner,
+            to: roles.coder,
+            stageTitle: "抛出追问 → 工程挑刺",
+            detail: "\(roles.planner.shortName) 发表主张并向伙伴提问，轮到 \(roles.coder.shortName) 接招",
+            verdict: .info
+        )
+
+        collabPhaseLabel = "2/3 \(roles.coder.shortName) 工程回应与反问"
+        let codexText = try await runAgentStep(
+            choice: roles.coder,
+            roleBadge: "Codex · 工程挑刺与反问",
+            prompt: CollabPrompts.trioRoundtableCodexPrompt(userRequest: userPrompt, geminiOpinion: geminiText),
+            attachments: [],
+            readOnlyHint: true
+        )
+        if wasCanceledByUser { throw CancellationError() }
+
+        appendHandoffCard(
+            from: roles.coder,
+            to: roles.reviewer,
+            stageTitle: "交锋完毕 → 压轴裁决",
+            detail: "轮到 \(roles.reviewer.shortName) 综合评判双方观点并输出最终结论",
+            verdict: .approved
+        )
+
+        collabPhaseLabel = "3/3 \(roles.reviewer.shortName) 压轴裁决与定稿"
+        _ = try await runAgentStep(
+            choice: roles.reviewer,
+            roleBadge: "Claude · 三方会诊最终裁决",
+            prompt: CollabPrompts.trioRoundtableClaudeFinalPrompt(
+                userRequest: userPrompt,
+                geminiOpinion: geminiText,
+                codexOpinion: codexText,
+                reviewStyle: cfg.reviewStyle
+            ),
+            attachments: [],
+            readOnlyHint: true,
+            isFinalDeliverableCandidate: true
+        )
+        markLastAssistantAsCollabFinalResult()
+    }
+
+    /// Runs the configured project verify command (e.g., `swift build`, `npm run build`) and lets Worker self-heal if broken.
+    private func runAutoVerifyAndSelfHeal(
+        userPrompt: String,
+        worker: CollabAgentChoice,
+        currentReport: String,
+        cfg: CollabConfig
+    ) async throws -> (report: String, verifyResult: VerifyRunResult?) {
+        let cmd = verifyCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cfg.autoVerifyBuild, !cmd.isEmpty else {
+            return (currentReport, nil)
+        }
+
+        var latestReport = currentReport
+
+        for attempt in 1...2 {
+            if wasCanceledByUser { throw CancellationError() }
+            collabPhaseLabel = "自动验证：`\(cmd)`…"
+            activeCollabSpeaker = worker
+            activeCollabSpeechSnippet = "正在跑 `\(cmd)` 验证编译…"
+            isRunningVerify = true
+            let res = await WorkspaceVerifyService.runVerify(command: cmd, cwd: workingDirectory.path)
+            isRunningVerify = false
+            lastVerifyResult = res
+
+            if res.succeeded {
+                appendHandoffCard(
+                    from: worker,
+                    to: worker,
+                    stageTitle: "✅ 自动验证通过（\(String(format: "%.1fs", res.durationSeconds))）",
+                    detail: "命令 `\(cmd)` 绿灯通过，准备送审",
+                    verdict: .approved
+                )
+                return (latestReport, res)
+            }
+
+            appendHandoffCard(
+                from: worker,
+                to: worker,
+                stageTitle: "⚠️ 自动验证失败（exit \(res.exitCode)）→ 第 \(attempt) 次自愈",
+                detail: "检测到编译/测试错误，自动交回 \(worker.shortName) 立刻自愈修复",
+                verdict: .changesRequested
+            )
+
+            collabPhaseLabel = "\(worker.shortName) 自动修复编译报错（\(attempt)/2）"
+            activeCollabSpeechSnippet = "验证报错了，我马上修！"
+            let healPrompt = CollabPrompts.autoVerifyHealPrompt(
+                userRequest: userPrompt,
+                command: cmd,
+                exitCode: res.exitCode,
+                errorOutput: res.outputTail,
+                attempt: attempt
+            )
+            latestReport = try await runAgentStep(
+                choice: worker,
+                roleBadge: "主力开发 · 验证自愈 \(attempt)/2",
+                prompt: healPrompt,
+                attachments: [],
+                readOnlyHint: false
+            )
+        }
+
+        // Final re-check after 2nd self-heal
+        let finalCheck = await WorkspaceVerifyService.runVerify(command: cmd, cwd: workingDirectory.path)
+        lastVerifyResult = finalCheck
+        return (latestReport, finalCheck)
     }
 
     private func runPlanExecuteReviewLoop(
@@ -1271,10 +1697,18 @@ final class AppState: ObservableObject {
         )
         if wasCanceledByUser { throw CancellationError() }
 
+        let (healedReport, verifyRes) = try await runAutoVerifyAndSelfHeal(
+            userPrompt: userPrompt,
+            worker: cfg.worker,
+            currentReport: latestWorkerReport,
+            cfg: cfg
+        )
+
         // Stage 3: Diff Review & Optional Auto-Fix Loop
         try await runReviewAndFixLoop(
             userPrompt: userPrompt,
-            initialWorkerReport: latestWorkerReport,
+            initialWorkerReport: healedReport,
+            initialVerifyResult: verifyRes,
             cfg: cfg
         )
     }
@@ -1294,9 +1728,17 @@ final class AppState: ObservableObject {
         )
         if wasCanceledByUser { throw CancellationError() }
 
+        let (healedReport, verifyRes) = try await runAutoVerifyAndSelfHeal(
+            userPrompt: userPrompt,
+            worker: cfg.worker,
+            currentReport: workerReport,
+            cfg: cfg
+        )
+
         try await runReviewAndFixLoop(
             userPrompt: userPrompt,
-            initialWorkerReport: workerReport,
+            initialWorkerReport: healedReport,
+            initialVerifyResult: verifyRes,
             cfg: cfg
         )
     }
@@ -1304,9 +1746,11 @@ final class AppState: ObservableObject {
     private func runReviewAndFixLoop(
         userPrompt: String,
         initialWorkerReport: String,
+        initialVerifyResult: VerifyRunResult? = nil,
         cfg: CollabConfig
     ) async throws {
         var workerReport = initialWorkerReport
+        var currentVerifyResult = initialVerifyResult
         let rounds = max(1, min(5, cfg.maxReviewRounds))
 
         for round in 1...rounds {
@@ -1330,7 +1774,9 @@ final class AppState: ObservableObject {
                 workerSummary: workerReport,
                 gitDiff: diff,
                 round: round,
-                maxRounds: rounds
+                maxRounds: rounds,
+                verifyResult: currentVerifyResult,
+                reviewStyle: cfg.reviewStyle
             )
             let reviewText = try await runAgentStep(
                 choice: cfg.director,
@@ -1367,7 +1813,6 @@ final class AppState: ObservableObject {
                 return
             }
 
-            // Automatically bounce back to Worker for fixes!
             appendHandoffCard(
                 from: cfg.director,
                 to: cfg.worker,
@@ -1383,13 +1828,21 @@ final class AppState: ObservableObject {
                 reviewerName: cfg.director.displayName,
                 round: round
             )
-            workerReport = try await runAgentStep(
+            let fixedReport = try await runAgentStep(
                 choice: cfg.worker,
                 roleBadge: "主力开发 · 第 \(round) 轮修复",
                 prompt: fixPrompt,
                 attachments: [],
                 readOnlyHint: false
             )
+            let (reHealed, reVerify) = try await runAutoVerifyAndSelfHeal(
+                userPrompt: userPrompt,
+                worker: cfg.worker,
+                currentReport: fixedReport,
+                cfg: cfg
+            )
+            workerReport = reHealed
+            currentVerifyResult = reVerify
         }
     }
 
@@ -1614,6 +2067,14 @@ final class AppState: ObservableObject {
         activeCollabSpeaker = choice
         activeCollabSpeechSnippet = "\(roleBadge)…"
 
+        // Inject any live human-in-the-loop interjections queued while the previous blob was speaking!
+        var effectivePrompt = prompt
+        if !pendingInterjections.isEmpty {
+            let notes = pendingInterjections.map { "- \($0)" }.joined(separator: "\n")
+            pendingInterjections.removeAll()
+            effectivePrompt += "\n\n---\n【⚠️ 用户中途插话补充要求（请务必优先响应并遵循）】\n\(notes)"
+        }
+
         let msg = ChatMessage(
             role: .assistant,
             text: "",
@@ -1643,16 +2104,18 @@ final class AppState: ObservableObject {
             guard let sid = activeSessionId, connectionState == .ready else {
                 throw ACPClientError.notRunning
             }
-            // Temporarily select the matching Gemini or Claude model on AGY
             let previousModel = modelOption?.currentValue
             let previousMode = modeOption?.currentValue
 
             if let modelOpt = modelOption {
                 let wantClaude = (choice == .agyClaude)
-                if let matched = modelOpt.options.first(where: {
-                    let b = AIBrand.resolve(modelName: $0.value)
-                    return wantClaude ? (b == .claude) : (b == .gemini)
-                }), matched.value != modelOpt.currentValue {
+                let preferredId = wantClaude ? preferredAgyClaudeModelId : preferredAgyGeminiModelId
+                let matched = (!preferredId.isEmpty ? modelOpt.options.first(where: { $0.value == preferredId }) : nil)
+                    ?? modelOpt.options.first(where: {
+                        let b = AIBrand.resolve(modelName: $0.value)
+                        return wantClaude ? (b == .claude) : (b == .gemini)
+                    })
+                if let matched, matched.value != modelOpt.currentValue {
                     if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modelOpt.id, value: matched.value),
                        !updated.isEmpty {
                         self.configOptions = updated
@@ -1672,7 +2135,6 @@ final class AppState: ObservableObject {
             }
 
             defer {
-                // Restore previous AGY mode/model after collab turn finishes cleanly
                 if let prevMode = previousMode, let modeOpt = modeOption, modeOpt.currentValue != prevMode {
                     Task {
                         if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modeOpt.id, value: prevMode),
@@ -1691,7 +2153,7 @@ final class AppState: ObservableObject {
                 }
             }
 
-            let res = try await acpClient.sendPrompt(sessionId: sid, text: prompt, attachments: attachments)
+            let res = try await acpClient.sendPrompt(sessionId: sid, text: effectivePrompt, attachments: attachments)
             flushBufferedDeltasNow()
             var captured = ""
             if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
@@ -1706,7 +2168,7 @@ final class AppState: ObservableObject {
         case .codex, .claudeCode:
             let extRes = try await executeExternalEngine(
                 provider: choice.provider,
-                prompt: prompt,
+                prompt: effectivePrompt,
                 attachments: attachments,
                 readOnlyHint: readOnlyHint
             )
@@ -1748,6 +2210,7 @@ final class AppState: ObservableObject {
                 prompt: prompt,
                 resumeThreadId: activeCodexThreadId,
                 model: selectedCodexModel,
+                reasoningEffort: selectedCodexEffort,
                 sandboxMode: sandboxMode,
                 attachments: attachments,
                 onEvent: onEvent

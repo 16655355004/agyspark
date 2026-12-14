@@ -10,11 +10,16 @@
   - Anthropic Claude Code 引擎：`claude -p --output-format stream-json --verbose`（支持 `--resume` 与 `--permission-mode`）
 - **严禁越权**：绝不读取私有凭据/Token，不探测未公开本地端口，不传 `--dangerously-skip-permissions` 或 `--dangerously-bypass-approvals-and-sandbox`，始终尊重安全沙箱与交互式审批。
 
-## 核心功能（v0.3.1）
+## 核心功能（v0.4.0）
 
-- **Grok 风格「小团子议事厅」多引擎协同（`⇧⌘L` / `/collab`）**：
-  - 开启多引擎联动后自动切换为动态三团子舞台（暖橘蛋 Claude · 翠绿云 Codex · 紫蓝球 Gemini），会自然呼吸眨眼、眼神实时追踪发言者、头顶弹出动态聊天气泡、达成一致后变成 `^ ^` 开心笑眼庆祝。
-  - 彻底告别传统一问一答刷屏墙：小团子们在内部自动完成**互相提问挑刺 / 分工编码 / Diff 交叉审查**，完成后内部讨论自动折叠，只把干净完整的**「最终交付结果」卡片**与合并改动文件交给你。
+- **Grok 风格「小团子议事厅」2.0（`⇧⌘L` / `/collab`）**：
+  - **三团子铁三角全员上阵**：新增「铁三角流水线」（Gemini 规划架构 → Codex 编码落地 + 自动编译自愈 → Claude 严格审查定稿）与「三方大乱斗会诊」（三方互相追问挑刺 → 压轴裁决），三只动态团子全员互动、实时眼神追踪、开心 `^ ^` 笑眼庆祝。
+  - **点击团子直选精确模型**：每只团子下方实时显示具体型号（如 `GPT-5.4 · high` / `Claude Sonnet 4.6` / `Gemini 4`），点击团子即可切换具体模型、输入自定义模型 ID、调整 Codex 推理强度与审查官性格（平衡实用 / 严格毒舌 / 安全并发优先）。
+  - **实时中途插话（Human-in-the-Loop）**：小团子讨论期间随时输入补充要求，下一轮自动生效；完成后自动折叠内部讨论，仅交付干净的**「最终交付结果」卡片**并支持一键**导出 `.md`**。
+- **自动编译/测试验证自愈闭环 & 项目规则管理（`⇧⌘D` / `⇧⌘B`）**：
+  - 自动探测 `swift build` / `npm run build` / `cargo check` / `go test` / `pytest`，多引擎改完代码自动跑验证，报错自动打回开发团子自愈修复；右侧检查器新增 `Rules` 标签支持在线编辑 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与快捷工程模板。
+- **深浅外观切换 + 菜单栏常驻 + 上下文压缩（`/compact`）**：
+  - 支持 Antigravity 深色 / 浅色 / 跟随系统三态自适应主题，新增 macOS 菜单栏常驻图标与 `agy conversations compact` 一键压缩长会话。
 
 - **多引擎原生接入与统一切换**：
   - 顶部统一引擎/模型选择器，支持在 **Antigravity (Gemini / Claude)**、**OpenAI Codex CLI** 与 **Claude Code CLI** 之间一键切换，自动适配 NVM / Homebrew 路径并在侧边栏底部实时展示本机各 CLI 就绪状态。

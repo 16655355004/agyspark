@@ -138,6 +138,30 @@ struct ComposerView: View {
             shortcutHint: "安全"
         ),
         SlashCommandItem(
+            id: "verify",
+            command: "/verify",
+            title: "运行编译验证",
+            subtitle: "立即执行当前项目的构建/测试验证命令",
+            icon: "checkmark.circle",
+            shortcutHint: "Verify"
+        ),
+        SlashCommandItem(
+            id: "compact",
+            command: "/compact",
+            title: "压缩上下文",
+            subtitle: "调用官方 agy conversations compact 释放上下文窗口",
+            icon: "arrow.down.right.and.arrow.up.left",
+            shortcutHint: "压缩"
+        ),
+        SlashCommandItem(
+            id: "theme",
+            command: "/theme",
+            title: "切换深浅外观",
+            subtitle: "在深色 / 浅色 / 跟随系统外观间循环切换",
+            icon: "circle.lefthalf.filled",
+            shortcutHint: "主题"
+        ),
+        SlashCommandItem(
             id: "notch",
             command: "/notch",
             title: "NotchIsland 联动",
@@ -281,9 +305,11 @@ struct ComposerView: View {
                     text: $state.draftText,
                     dynamicHeight: $editorHeight,
                     focusTrigger: state.focusSlashTrigger,
-                    placeholder: state.collabConfig.isEnabled
-                        ? "向 \(state.collabConfig.director.shortName) ⇄ \(state.collabConfig.worker.shortName) 下达协同任务…（@ 引用文件，/ 命令）"
-                        : "向 AGYSpark 提问，输入 @ 引用文件或 @git-diff，/ 唤起命令…",
+                    placeholder: (state.isStreaming && state.collabConfig.isEnabled)
+                        ? "小团子们正在讨论中，随时输入插一句（下一轮立即生效）…"
+                        : (state.collabConfig.isEnabled
+                            ? "把任务丢给小团子议事厅…（@ 引用文件，/ 命令）"
+                            : "向 AGYSpark 提问，输入 @ 引用文件或 @git-diff，/ 唤起命令…"),
                     isDisabled: !state.isComposerReady,
                     accentColor: NSColor(DeskTheme.blue),
                     onSubmit: {
@@ -405,8 +431,27 @@ struct ComposerView: View {
                         }
                     }
 
-                    // High-contrast Antigravity Submit / Stop Button
+                    // High-contrast Antigravity Submit / Interject / Stop Button
                     if state.isStreaming {
+                        if state.collabConfig.isEnabled && !state.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                state.sendCurrentDraft()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right.fill")
+                                        .font(.system(size: 9.5))
+                                    Text("插话")
+                                        .font(.system(size: 11.2, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.black.opacity(0.9))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(Capsule().fill(DeskTheme.blue))
+                            }
+                            .buttonStyle(.plain)
+                            .help("立即把补充意见注入下一轮小团子讨论 (Enter)")
+                        }
+
                         Button {
                             state.stopGeneration()
                         } label: {
@@ -889,6 +934,9 @@ struct ComposerView: View {
             state.refreshUsageInBackground()
             state.showUsagePopover = true
         case "sandbox": state.toggleSandbox(!state.sandboxEnabled)
+        case "verify": state.runManualVerify()
+        case "compact": state.compactCurrentConversation()
+        case "theme": state.cycleAppearanceMode()
         case "notch": state.toggleNotchIslandSync()
         default: break
         }
@@ -1088,7 +1136,7 @@ struct NativeIMESafeTextView: NSViewRepresentable {
         tv.drawsBackground = false
         tv.backgroundColor = .clear
         tv.font = NSFont.systemFont(ofSize: 14, weight: .regular)
-        tv.textColor = NSColor(red: 0.925, green: 0.933, blue: 0.949, alpha: 1.0)
+        tv.textColor = DeskTheme.primaryTextNSColor
         tv.insertionPointColor = accentColor
         tv.selectedTextAttributes = [
             .backgroundColor: accentColor.withAlphaComponent(0.28),
@@ -1117,6 +1165,7 @@ struct NativeIMESafeTextView: NSViewRepresentable {
         tv.onEscape = onEscape
         tv.onPasteImage = onPasteImage
         tv.placeholderString = placeholder
+        tv.textColor = DeskTheme.primaryTextNSColor
         tv.insertionPointColor = accentColor
         tv.isEditable = !isDisabled
 
@@ -1216,7 +1265,7 @@ final class AgyComposerNSTextView: NSTextView {
         if string.isEmpty && !hasMarkedText() && !placeholderString.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 14),
-                .foregroundColor: NSColor(red: 0.427, green: 0.451, blue: 0.490, alpha: 1.0)
+                .foregroundColor: DeskTheme.placeholderNSColor
             ]
             let inset = textContainerInset
             let pad = textContainer?.lineFragmentPadding ?? 5

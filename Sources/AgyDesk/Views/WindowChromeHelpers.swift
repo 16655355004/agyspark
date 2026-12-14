@@ -117,7 +117,7 @@ struct WindowChromeConfigurator: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.toolbar = nil
             window.isMovableByWindowBackground = false
-            window.backgroundColor = NSColor(red: 0.067, green: 0.071, blue: 0.078, alpha: 1.0)
+            window.backgroundColor = DeskTheme.windowBackgroundNSColor
 
             for btnType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                 if let btn = window.standardWindowButton(btnType) {

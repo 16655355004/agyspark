@@ -1,39 +1,141 @@
 import AppKit
 import SwiftUI
 
-/// Google Antigravity-inspired neutral matte-graphite design system.
-/// Crisp architectural surfaces, 1px subtle hairlines, and restrained semantic accents.
+/// Adaptive Google Antigravity-inspired design system supporting Dark, Light, and System appearances.
 enum DeskTheme {
-    // Neutral graphite-obsidian surfaces (no bluish tint)
-    static let windowBackground = Color(red: 0.067, green: 0.071, blue: 0.078)    // #111214 Main Canvas
-    static let sidebarBackground = Color(red: 0.086, green: 0.090, blue: 0.102)   // #16171A Left/Right Rail
-    static let elevatedSurface = Color(red: 0.106, green: 0.110, blue: 0.125)     // #1B1C20 Composer & Cards
-    static let surfaceHover = Color(red: 0.137, green: 0.145, blue: 0.169)        // #23252B Hover state
-    static let surfaceSelected = Color(red: 0.153, green: 0.165, blue: 0.196)     // #272A32 Selected row
-    static let popoverSurface = Color(red: 0.118, green: 0.122, blue: 0.141)      // #1E1F24 Popovers
-    static let codeBackground = Color(red: 0.078, green: 0.082, blue: 0.094)      // #141518 Code & Diffs
-    static let userPromptSurface = Color(red: 0.118, green: 0.125, blue: 0.149)   // #1E2026 User prompt block
+    private static func dynamic(
+        dark: (CGFloat, CGFloat, CGFloat, CGFloat),
+        light: (CGFloat, CGFloat, CGFloat, CGFloat)
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let c = isDark ? dark : light
+            return NSColor(red: c.0, green: c.1, blue: c.2, alpha: c.3)
+        })
+    }
 
-    // Subtle flat fills & crisp 1px borders
-    static let cardFill = Color(red: 0.098, green: 0.102, blue: 0.118)            // #191A1E
-    static let cardFillHover = Color.white.opacity(0.055)
-    static let pillFill = Color.white.opacity(0.055)
-    static let hairline = Color.white.opacity(0.08)
-    static let borderSubtle = Color.white.opacity(0.09)
-    static let borderStrong = Color.white.opacity(0.15)
+    static var windowBackgroundNSColor: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(red: 0.067, green: 0.071, blue: 0.078, alpha: 1.0)
+                : NSColor(red: 0.980, green: 0.982, blue: 0.988, alpha: 1.0)
+        }
+    }
 
-    // Restrained Google / Antigravity semantic accents
-    static let blue = Color(red: 0.54, green: 0.71, blue: 0.97)                   // #8AB4F8 Google Blue
-    static let blueStrong = Color(red: 0.35, green: 0.58, blue: 0.98)             // #5994FA
-    static let green = Color(red: 0.25, green: 0.83, blue: 0.56)                  // #40D48F
-    static let amber = Color(red: 0.96, green: 0.73, blue: 0.30)                  // #F5BA4D
-    static let red = Color(red: 0.94, green: 0.44, blue: 0.46)                    // #F07075
-    static let indigo = Color(red: 0.64, green: 0.58, blue: 0.98)                 // #A394FA
+    static var primaryTextNSColor: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(red: 0.925, green: 0.933, blue: 0.949, alpha: 1.0)
+                : NSColor(red: 0.118, green: 0.125, blue: 0.145, alpha: 1.0)
+        }
+    }
 
-    // Google Dark Theme text hierarchy
-    static let textPrimary = Color(red: 0.925, green: 0.933, blue: 0.949)         // #ECEEF2
-    static let textSecondary = Color(red: 0.604, green: 0.627, blue: 0.651)       // #9AA0A6
-    static let textTertiary = Color(red: 0.427, green: 0.451, blue: 0.490)        // #6D737D
+    static var placeholderNSColor: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(red: 0.427, green: 0.451, blue: 0.490, alpha: 1.0)
+                : NSColor(red: 0.500, green: 0.530, blue: 0.575, alpha: 1.0)
+        }
+    }
+
+    // Surfaces
+    static let windowBackground = dynamic(
+        dark: (0.067, 0.071, 0.078, 1.0),    // #111214
+        light: (0.980, 0.982, 0.988, 1.0)    // #FAFBFD
+    )
+    static let sidebarBackground = dynamic(
+        dark: (0.086, 0.090, 0.102, 1.0),    // #16171A
+        light: (0.945, 0.950, 0.962, 1.0)    // #F1F2F5
+    )
+    static let elevatedSurface = dynamic(
+        dark: (0.106, 0.110, 0.125, 1.0),    // #1B1C20
+        light: (1.000, 1.000, 1.000, 1.0)    // #FFFFFF
+    )
+    static let surfaceHover = dynamic(
+        dark: (0.137, 0.145, 0.169, 1.0),
+        light: (0.910, 0.918, 0.935, 1.0)
+    )
+    static let surfaceSelected = dynamic(
+        dark: (0.153, 0.165, 0.196, 1.0),
+        light: (0.875, 0.892, 0.928, 1.0)
+    )
+    static let popoverSurface = dynamic(
+        dark: (0.118, 0.122, 0.141, 1.0),
+        light: (0.992, 0.994, 1.000, 1.0)
+    )
+    static let codeBackground = dynamic(
+        dark: (0.078, 0.082, 0.094, 1.0),
+        light: (0.948, 0.953, 0.965, 1.0)
+    )
+    static let userPromptSurface = dynamic(
+        dark: (0.118, 0.125, 0.149, 1.0),
+        light: (0.938, 0.946, 0.964, 1.0)
+    )
+    static let cardFill = dynamic(
+        dark: (0.098, 0.102, 0.118, 1.0),
+        light: (0.960, 0.964, 0.974, 1.0)
+    )
+
+    static let cardFillHover = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.055),
+        light: (0.0, 0.0, 0.0, 0.045)
+    )
+    static let pillFill = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.055),
+        light: (0.0, 0.0, 0.0, 0.05)
+    )
+    static let hairline = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.085),
+        light: (0.0, 0.0, 0.0, 0.09)
+    )
+    static let borderSubtle = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.095),
+        light: (0.0, 0.0, 0.0, 0.10)
+    )
+    static let borderStrong = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.155),
+        light: (0.0, 0.0, 0.0, 0.16)
+    )
+
+    // Semantic Accents
+    static let blue = dynamic(
+        dark: (0.54, 0.71, 0.97, 1.0),
+        light: (0.12, 0.44, 0.88, 1.0)
+    )
+    static let blueStrong = Color(red: 0.25, green: 0.52, blue: 0.96)
+    static let green = dynamic(
+        dark: (0.25, 0.83, 0.56, 1.0),
+        light: (0.08, 0.62, 0.36, 1.0)
+    )
+    static let amber = dynamic(
+        dark: (0.96, 0.73, 0.30, 1.0),
+        light: (0.82, 0.52, 0.06, 1.0)
+    )
+    static let red = dynamic(
+        dark: (0.94, 0.44, 0.46, 1.0),
+        light: (0.82, 0.22, 0.25, 1.0)
+    )
+    static let indigo = dynamic(
+        dark: (0.64, 0.58, 0.98, 1.0),
+        light: (0.38, 0.30, 0.84, 1.0)
+    )
+
+    // Text Hierarchy
+    static let textPrimary = dynamic(
+        dark: (0.925, 0.933, 0.949, 1.0),
+        light: (0.118, 0.125, 0.145, 1.0)
+    )
+    static let textSecondary = dynamic(
+        dark: (0.604, 0.627, 0.651, 1.0),
+        light: (0.365, 0.392, 0.435, 1.0)
+    )
+    static let textTertiary = dynamic(
+        dark: (0.427, 0.451, 0.490, 1.0),
+        light: (0.525, 0.553, 0.600, 1.0)
+    )
 
     static func specularStroke(
         tint: Color = .white,
@@ -59,7 +161,6 @@ enum DeskTheme {
     }
 }
 
-/// Crisp flat Antigravity surface container (replaces flashy glassmorphism while preserving API compatibility).
 struct DeskGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 10
     var tint: Color = .clear
@@ -72,7 +173,7 @@ struct DeskGlassCardModifier: ViewModifier {
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .stroke(
-                            borderTint == .white ? DeskTheme.borderSubtle : borderTint.opacity(0.28),
+                            borderTint == .white ? DeskTheme.borderSubtle : borderTint.opacity(0.30),
                             lineWidth: 0.8
                         )
                 )
@@ -120,7 +221,6 @@ struct BrandLogoView: View {
     }
 }
 
-/// Clean Antigravity flat menu row for Model / Effort / Mode / Workspace popovers.
 struct PopoverOptionRow<Leading: View>: View {
     let title: String
     var subtitle: String? = nil

@@ -45,6 +45,16 @@ enum AgyCLIService {
         return result.exitCode == 0
     }
 
+    static func compactConversation(agyPath: String, sessionId: String) async -> (ok: Bool, message: String) {
+        let result = await runSimpleCLI(
+            binaryPath: agyPath,
+            arguments: ["conversations", "compact", sessionId],
+            timeout: 30
+        )
+        let msg = (result.stdout.isEmpty ? result.stderr : result.stdout).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (result.exitCode == 0, msg)
+    }
+
     /// Official zero-token quota query via `agy usage --json`.
     static func fetchUsage(agyPath: String) async -> AgyUsageReport? {
         let result = await runSimpleCLI(binaryPath: agyPath, arguments: ["usage", "--json"], timeout: 12)

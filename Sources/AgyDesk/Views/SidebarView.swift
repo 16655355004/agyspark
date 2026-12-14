@@ -277,6 +277,15 @@ struct SidebarView: View {
                     Spacer()
                     SidebarUpdateStatusButton(updater: state.updater)
                     Button {
+                        state.cycleAppearanceMode()
+                    } label: {
+                        Image(systemName: state.appearanceMode.icon)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DeskTheme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换外观主题：当前 \(state.appearanceMode.title)（点击切换深色/浅色/跟随系统）")
+                    Button {
                         state.toggleNotchIslandSync()
                     } label: {
                         Image(systemName: state.notchSyncEnabled ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")

@@ -183,6 +183,7 @@ actor CodexCLIClient {
         prompt: String,
         resumeThreadId: String?,
         model: String?,
+        reasoningEffort: String? = nil,
         sandboxMode: String,
         attachments: [ChatAttachment],
         onEvent: @escaping @Sendable (ExternalTurnEvent) -> Void
@@ -196,6 +197,10 @@ actor CodexCLIClient {
             args.append("--skip-git-repo-check")
             args.append("-c")
             args.append("sandbox_mode=\"\(sandboxMode)\"")
+            if let effort = reasoningEffort, !effort.isEmpty, effort != "default" {
+                args.append("-c")
+                args.append("model_reasoning_effort=\"\(effort)\"")
+            }
             if let model, !model.isEmpty, model != "default" {
                 args.append("-m")
                 args.append(model)
@@ -213,6 +218,10 @@ actor CodexCLIClient {
             args.append(cwd)
             args.append("-s")
             args.append(sandboxMode)
+            if let effort = reasoningEffort, !effort.isEmpty, effort != "default" {
+                args.append("-c")
+                args.append("model_reasoning_effort=\"\(effort)\"")
+            }
             if let model, !model.isEmpty, model != "default" {
                 args.append("-m")
                 args.append(model)

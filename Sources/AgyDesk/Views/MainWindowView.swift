@@ -151,7 +151,9 @@ struct MainWindowView: View {
                 .zIndex(99)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(
+            state.appearanceMode == .dark ? .dark : (state.appearanceMode == .light ? .light : nil)
+        )
         .frame(minWidth: 980, minHeight: 640)
     }
 }

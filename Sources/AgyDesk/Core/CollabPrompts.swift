@@ -48,7 +48,9 @@ enum CollabPrompts {
         workerSummary: String,
         gitDiff: String,
         round: Int,
-        maxRounds: Int
+        maxRounds: Int,
+        verifyResult: VerifyRunResult? = nil,
+        reviewStyle: ReviewStylePreset = .balanced
     ) -> String {
         let diffSection: String
         if gitDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -61,8 +63,25 @@ enum CollabPrompts {
             """
         }
 
+        let verifySection: String
+        if let v = verifyResult, !v.command.isEmpty {
+            let badge = v.succeeded ? "✅ 验证通过" : "❌ 验证失败 (exit \(v.exitCode))"
+            verifySection = """
+
+            ---
+            【自动编译/测试验证结果】
+            命令：`\(v.command)` | 状态：\(badge) | 耗时：\(String(format: "%.1fs", v.durationSeconds))
+            ```
+            \(String(v.outputTail.prefix(1200)))
+            ```
+            """
+        } else {
+            verifySection = ""
+        }
+
         return """
         你现在担任内部议事厅的【审查与最终交付官】（第 \(round)/\(maxRounds) 轮交叉审查）。
+        审查风格要求：\(reviewStyle.promptDirective)
         伙伴引擎（\(workerName)）已经给出了执行汇报和代码改动，请你严格核查：
 
         ⚠️ 规则：
@@ -77,10 +96,96 @@ enum CollabPrompts {
         ---
         【\(workerName) 的回应与改动汇报】
         \(workerSummary)
+        \(verifySection)
 
         ---
         【当前工作区 Git Diff】
         \(diffSection)
+        """
+    }
+
+    static func autoVerifyHealPrompt(
+        userRequest: String,
+        command: String,
+        exitCode: Int32,
+        errorOutput: String,
+        attempt: Int
+    ) -> String {
+        """
+        【自动编译/测试验证失败 · 第 \(attempt) 次自愈修复】
+        你刚刚改完的代码在执行验证命令 `\(command)` 时失败了（退出码 `\(exitCode)`）。
+        请立刻根据下方报错日志定位并修复所有编译/测试错误，确保验证通过后简明汇报修复点。
+
+        ---
+        【原始用户任务】
+        \(userRequest)
+
+        ---
+        【验证命令报错日志】
+        ```
+        \(errorOutput)
+        ```
+        """
+    }
+
+    static func trioRoundtableGeminiPrompt(userRequest: String) -> String {
+        """
+        你们三位小团子（Gemini、Codex、Claude）正在内部议事厅进行【三方大乱斗会诊】（不修改代码文件）。
+        你是第一位发言的 **Gemini（全局架构视角）**，请做两件事：
+        1. 从全局架构与长远扩展性出发，给出你的核心主张与初步方案（简明犀利）
+        2. 直接向接下来的 **Codex** 和 **Claude** 抛出 2 个最关键的追问，请它们从工程落地和安全边界角度挑刺。
+
+        ---
+        【用户交给你们的问题】
+        \(userRequest)
+        """
+    }
+
+    static func trioRoundtableCodexPrompt(userRequest: String, geminiOpinion: String) -> String {
+        """
+        你们三位小团子（Gemini、Codex、Claude）正在内部议事厅进行【三方大乱斗会诊】（不修改代码文件）。
+        你是第二位发言的 **Codex（务实工程与性能视角）**。
+        Gemini 已经发表了它的架构主张并向你提问，请你：
+        1. 正面回应 Gemini 的提问，指出它在工程复杂度、性能或实现细节上的盲点或更简捷的替代做法
+        2. 提出你的实战改进建议，并向即将压轴裁决的 **Claude** 抛出 1~2 个需要把关的隐患或分歧点。
+
+        ---
+        【用户问题】
+        \(userRequest)
+
+        ---
+        【Gemini 的观点与提问】
+        \(geminiOpinion)
+        """
+    }
+
+    static func trioRoundtableClaudeFinalPrompt(
+        userRequest: String,
+        geminiOpinion: String,
+        codexOpinion: String,
+        reviewStyle: ReviewStylePreset
+    ) -> String {
+        """
+        你们三位小团子（Gemini、Codex、Claude）正在内部议事厅进行【三方大乱斗会诊】（不修改代码文件）。
+        你是压轴裁决的 **Claude（安全、严谨与最终定稿视角）**。
+        审查风格：\(reviewStyle.promptDirective)
+
+        Gemini 和 Codex 已经完成了交锋与互相提问。现在请你：
+        1. 评判两者的分歧，指出双方各自最值得采纳的亮点与潜在坑点
+        2. **直接面向用户输出一份干净、完整、可立即落地的最终综合方案**
+        3. 末尾用简洁的「三方会诊共识」3 行总结你们排除了哪些风险。
+
+        ---
+        【原始用户问题】
+        \(userRequest)
+
+        ---
+        【Gemini 的观点与提问】
+        \(geminiOpinion)
+
+        ---
+        【Codex 的回应与反问】
+        \(codexOpinion)
         """
     }
 

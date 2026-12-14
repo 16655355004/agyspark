@@ -105,15 +105,25 @@ struct TopControlBar: View {
                     .foregroundStyle(on ? accent : DeskTheme.textSecondary)
 
                 if on {
-                    BrandLogoView(brand: state.collabConfig.director.brand, size: 12)
-                    Text("⇄")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(DeskTheme.textTertiary)
-                    BrandLogoView(brand: state.collabConfig.worker.brand, size: 12)
-                    Text("\(state.collabConfig.director.shortName) · \(state.collabConfig.worker.shortName)")
-                        .font(.system(size: 11.2, weight: .medium))
-                        .foregroundStyle(DeskTheme.textPrimary)
-                        .lineLimit(1)
+                    if state.collabConfig.mode.isTrioMode {
+                        BrandLogoView(brand: .gemini, size: 11.5)
+                        BrandLogoView(brand: .codex, size: 11.5)
+                        BrandLogoView(brand: .claude, size: 11.5)
+                        Text(state.collabConfig.mode.shortTitle)
+                            .font(.system(size: 11.2, weight: .medium))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .lineLimit(1)
+                    } else {
+                        BrandLogoView(brand: state.collabConfig.director.brand, size: 12)
+                        Text("⇄")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DeskTheme.textTertiary)
+                        BrandLogoView(brand: state.collabConfig.worker.brand, size: 12)
+                        Text("\(state.collabConfig.director.shortName) · \(state.collabConfig.worker.shortName)")
+                            .font(.system(size: 11.2, weight: .medium))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .lineLimit(1)
+                    }
                 } else {
                     Text("多引擎联动")
                         .font(.system(size: 11.5, weight: .medium))
@@ -504,37 +514,39 @@ struct CollabConfigPopoverView: View {
                 }
             }
 
-            // Role Pairing + One-Click Swap
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text("角色分工")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(DeskTheme.textTertiary)
-                    Spacer()
-                    Button {
-                        state.swapCollabRoles()
-                    } label: {
-                        Label("一键互换", systemImage: "arrow.left.arrow.right")
-                            .font(.system(size: 10.2, weight: .medium))
-                            .foregroundStyle(DeskTheme.blue)
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.14)))
+            if !state.collabConfig.mode.isTrioMode {
+                // Role Pairing + One-Click Swap (for 2-agent workflows)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("角色分工")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(DeskTheme.textTertiary)
+                        Spacer()
+                        Button {
+                            state.swapCollabRoles()
+                        } label: {
+                            Label("一键互换", systemImage: "arrow.left.arrow.right")
+                                .font(.system(size: 10.2, weight: .medium))
+                                .foregroundStyle(DeskTheme.blue)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
 
-                rolePickerRow(
-                    title: state.collabConfig.mode == .dualDebate ? "专家 A（最终裁决）" : "主控 / 审查官",
-                    selection: $state.collabConfig.director
-                )
-                rolePickerRow(
-                    title: state.collabConfig.mode == .dualDebate ? "专家 B（第二意见）" : "主力开发 / 执行方",
-                    selection: $state.collabConfig.worker
-                )
+                    rolePickerRow(
+                        title: state.collabConfig.mode == .dualDebate ? "专家 A（最终裁决）" : "主控 / 审查官",
+                        selection: $state.collabConfig.director
+                    )
+                    rolePickerRow(
+                        title: state.collabConfig.mode == .dualDebate ? "专家 B（第二意见）" : "主力开发 / 执行方",
+                        selection: $state.collabConfig.worker
+                    )
+                }
             }
 
-            if state.collabConfig.mode != .dualDebate {
+            if state.collabConfig.mode != .dualDebate && state.collabConfig.mode != .trioRoundtable {
                 VStack(spacing: 7) {
                     HStack {
                         Text("最大审查轮次")
@@ -567,9 +579,41 @@ struct CollabConfigPopoverView: View {
                             .controlSize(.mini)
                             .labelsHidden()
                     }
+
+                    HStack {
+                        Text("改完自动运行编译/测试验证并自愈")
+                            .font(.system(size: 11.2))
+                            .foregroundStyle(DeskTheme.textSecondary)
+                        Spacer()
+                        Toggle("", isOn: $state.collabConfig.autoVerifyBuild)
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .labelsHidden()
+                    }
                 }
                 .padding(9)
                 .deskGlassCard(cornerRadius: 8)
+            }
+
+            // Review Style Selector
+            VStack(alignment: .leading, spacing: 5) {
+                Text("审查官性格风格")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(DeskTheme.textTertiary)
+                HStack(spacing: 5) {
+                    ForEach(ReviewStylePreset.allCases) { style in
+                        let sel = state.collabConfig.reviewStyle == style
+                        Button(style.title) {
+                            state.collabConfig.reviewStyle = style
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.2, weight: sel ? .semibold : .regular))
+                        .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(sel ? DeskTheme.blue : Color.white.opacity(0.05)))
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -577,9 +621,21 @@ struct CollabConfigPopoverView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(DeskTheme.textTertiary)
                 HStack(spacing: 6) {
+                    Button {
+                        state.collabConfig.mode = .trioPipeline
+                        state.collabConfig.isEnabled = true
+                    } label: {
+                        Text("铁三角全员")
+                            .font(.system(size: 10.2, weight: .medium))
+                            .foregroundStyle(DeskTheme.textPrimary)
+                            .padding(.vertical, 4.5)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+
                     presetChip(title: "Gemini 审 Codex", dir: .agyGemini, work: .codex)
                     presetChip(title: "Codex 审 Gemini", dir: .codex, work: .agyGemini)
-                    presetChip(title: "Gemini ⇄ Claude", dir: .agyGemini, work: .agyClaude)
                 }
             }
         }

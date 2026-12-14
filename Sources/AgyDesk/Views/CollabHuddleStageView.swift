@@ -41,20 +41,20 @@ struct CollabHuddleStageView: View {
                     // Quick 1-click huddle presets
                     HStack(spacing: 8) {
                         huddleStarterPill(
-                            icon: "person.2.wave.2",
-                            title: "互相追问辩论方案",
-                            mode: .dualDebate,
-                            prompt: "帮我评估一下当前项目最值得重构的一个痛点，你们先互相提问挑刺，最后给我一个最佳方案。"
+                            icon: "triangle.fill",
+                            title: "铁三角全员开发",
+                            mode: .trioPipeline,
+                            prompt: "请 Gemini 先规划架构，Codex 编码并自动编译验证，最后 Claude 严格审查并交付给我。"
                         )
                         huddleStarterPill(
-                            icon: "arrow.triangle.2.circlepath",
-                            title: "指挥分工写代码并送审",
-                            mode: .planExecuteReview,
-                            prompt: "请先梳理清楚改动方案再动手实现，写完后严格审查 Git Diff，确保无 Bug 后交付给我。"
+                            icon: "person.3.fill",
+                            title: "三方大乱斗会诊",
+                            mode: .trioRoundtable,
+                            prompt: "针对当前项目最值得优化的痛点，你们三个小团子先互相提问挑刺，最后给我一个最佳方案。"
                         )
                         huddleStarterPill(
                             icon: "checkmark.shield",
-                            title: "审查当前工作区改动",
+                            title: "审查并修复 Diff",
                             mode: .executeThenReview,
                             prompt: "请基于 @git-diff 检查当前所有未提交改动，如果有问题直接修复并再次审查确认。"
                         )
@@ -89,6 +89,8 @@ struct CollabHuddleStageView: View {
                                     isLatestActive: state.isStreaming && ep.id == episodes.last?.id,
                                     directorBrand: state.collabConfig.director.brand,
                                     workerBrand: state.collabConfig.worker.brand,
+                                    isTrioMode: state.collabConfig.mode.isTrioMode,
+                                    lastVerifyResult: state.lastVerifyResult,
                                     onOpenDiff: { path in state.openDiffInspector(filePath: path) }
                                 )
                                 .id(ep.id)
@@ -188,11 +190,13 @@ private struct HuddleMascotTrioStage: View {
     @ObservedObject var state: AppState
     let compact: Bool
 
+    @State private var editingBlobBrand: AIBrand? = nil
+
+    private var isTrio: Bool { state.collabConfig.mode.isTrioMode }
     private var directorBrand: AIBrand { state.collabConfig.director.brand }
     private var workerBrand: AIBrand { state.collabConfig.worker.brand }
     private var activeSpeakerBrand: AIBrand? { state.activeCollabSpeaker?.brand }
 
-    /// Left = Claude (0), Center = Codex (1), Right = Gemini (2) — matching Image 2's iconic silhouette trio!
     private func slotIndex(for brand: AIBrand) -> Int {
         switch brand {
         case .claude: return 0
@@ -202,10 +206,25 @@ private struct HuddleMascotTrioStage: View {
     }
 
     private func isParticipating(_ brand: AIBrand) -> Bool {
-        brand == directorBrand || brand == workerBrand
+        if isTrio { return true }
+        return brand == directorBrand || brand == workerBrand
     }
 
     private func roleLabel(for brand: AIBrand) -> String? {
+        if state.collabConfig.mode == .trioPipeline {
+            switch brand {
+            case .gemini: return "架构 · 规划"
+            case .codex:  return "主力 · 编码"
+            case .claude: return "首席 · 审查"
+            }
+        }
+        if state.collabConfig.mode == .trioRoundtable {
+            switch brand {
+            case .gemini: return "架构观点"
+            case .codex:  return "工程挑刺"
+            case .claude: return "压轴裁决"
+            }
+        }
         if brand == directorBrand && brand == workerBrand {
             return "主控 & 执行"
         }
@@ -229,7 +248,7 @@ private struct HuddleMascotTrioStage: View {
             if let speaker = activeSpeakerBrand {
                 if speaker == brand {
                     let hasRunningTool = state.messages.last?.toolCalls.contains(where: { $0.status == .inProgress }) ?? false
-                    return hasRunningTool ? .working : .speaking
+                    return (hasRunningTool || state.isRunningVerify) ? .working : .speaking
                 } else {
                     return .listening
                 }
@@ -244,14 +263,13 @@ private struct HuddleMascotTrioStage: View {
         if let speaker = activeSpeakerBrand {
             let spIdx = slotIndex(for: speaker)
             if spIdx == myIdx {
-                // Speaker looks toward its partner!
+                if isTrio { return myIdx == 0 ? 0.65 : (myIdx == 2 ? -0.65 : 0.25) }
                 let partner = (brand == directorBrand) ? workerBrand : directorBrand
                 let pIdx = slotIndex(for: partner)
                 return pIdx < myIdx ? -0.65 : (pIdx > myIdx ? 0.65 : 0)
             }
             return spIdx < myIdx ? -1.0 : 1.0
         }
-        // Idle cute glance toward the center cloud (just like Image 2!)
         switch brand {
         case .claude: return 0.35
         case .codex:  return 0.25
@@ -260,8 +278,11 @@ private struct HuddleMascotTrioStage: View {
     }
 
     private func speechSnippet(for brand: AIBrand) -> String? {
-        if state.collabJustCompleted && brand == directorBrand {
-            return "讨论搞定啦！结果已整理好 ✨"
+        if state.collabJustCompleted {
+            let celebrator: AIBrand = isTrio ? .claude : directorBrand
+            if brand == celebrator {
+                return "搞定啦！最终结果已呈上 ✨"
+            }
         }
         guard state.isStreaming, activeSpeakerBrand == brand else { return nil }
         if !state.activeCollabSpeechSnippet.isEmpty {
@@ -271,61 +292,30 @@ private struct HuddleMascotTrioStage: View {
     }
 
     var body: some View {
-        let baseSize: CGFloat = compact ? 54 : 84
+        let baseSize: CGFloat = compact ? 52 : 82
 
         VStack(spacing: compact ? 6 : 12) {
-            // The 3 Cute Blobs Huddled Together!
-            HStack(alignment: .bottom, spacing: compact ? 18 : 26) {
-                // Left: Orange Egg (Claude)
-                AgentBlobMascotView(
-                    brand: .claude,
-                    mood: mood(for: .claude),
-                    gazeX: gazeX(for: .claude),
-                    size: baseSize * 0.92,
-                    roleTag: roleLabel(for: .claude),
-                    nameLabel: "Claude",
-                    speechSnippet: speechSnippet(for: .claude)
-                )
-
-                // Center: Big Fluffy Green Cloud (Codex)
-                AgentBlobMascotView(
-                    brand: .codex,
-                    mood: mood(for: .codex),
-                    gazeX: gazeX(for: .codex),
-                    size: baseSize * 1.12,
-                    roleTag: roleLabel(for: .codex),
-                    nameLabel: "Codex",
-                    speechSnippet: speechSnippet(for: .codex)
-                )
-
-                // Right: Soft Purple Round Orb (Gemini)
-                AgentBlobMascotView(
-                    brand: .gemini,
-                    mood: mood(for: .gemini),
-                    gazeX: gazeX(for: .gemini),
-                    size: baseSize * 0.96,
-                    roleTag: roleLabel(for: .gemini),
-                    nameLabel: "Gemini",
-                    speechSnippet: speechSnippet(for: .gemini)
-                )
+            // The 3 Cute Blobs Huddled Together — click ANY blob to configure its exact model!
+            HStack(alignment: .bottom, spacing: compact ? 16 : 24) {
+                blobCell(brand: .claude, name: "Claude", size: baseSize * 0.92)
+                blobCell(brand: .codex, name: "Codex", size: baseSize * 1.12)
+                blobCell(brand: .gemini, name: "Gemini", size: baseSize * 0.96)
             }
             .padding(.horizontal, 20)
 
             // Compact Control & Live Status Pill under the Trio
             HStack(spacing: 8) {
-                // Mode indicator
                 HStack(spacing: 5) {
                     Image(systemName: state.collabConfig.mode.icon)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DeskTheme.blue)
-                    Text(state.collabConfig.mode.title)
+                    Text(state.collabConfig.mode.shortTitle)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(DeskTheme.textPrimary)
                 }
 
                 if state.isStreaming && !state.collabPhaseLabel.isEmpty {
-                    Text("·")
-                        .foregroundStyle(DeskTheme.textTertiary)
+                    Text("·").foregroundStyle(DeskTheme.textTertiary)
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini).scaleEffect(0.55)
                         Text(state.collabPhaseLabel)
@@ -333,29 +323,37 @@ private struct HuddleMascotTrioStage: View {
                             .foregroundStyle(DeskTheme.amber)
                             .lineLimit(1)
                     }
-                } else {
-                    Text("·")
-                        .foregroundStyle(DeskTheme.textTertiary)
-
-                    Button {
-                        state.swapCollabRoles()
-                    } label: {
-                        Label("互换角色", systemImage: "arrow.left.arrow.right")
-                            .font(.system(size: 10.5, weight: .medium))
+                    if !state.pendingInterjections.isEmpty {
+                        Text("· 已排队 \(state.pendingInterjections.count) 条插话")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(DeskTheme.blue)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(state.isStreaming)
-
-                    Text("·")
+                } else {
+                    Text("·").foregroundStyle(DeskTheme.textTertiary)
+                    Text("点任意团子可换具体模型")
+                        .font(.system(size: 10.2))
                         .foregroundStyle(DeskTheme.textTertiary)
 
-                    Button("调整组合") {
+                    if !isTrio {
+                        Text("·").foregroundStyle(DeskTheme.textTertiary)
+                        Button {
+                            state.swapCollabRoles()
+                        } label: {
+                            Label("互换", systemImage: "arrow.left.arrow.right")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(DeskTheme.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.isStreaming)
+                    }
+
+                    Text("·").foregroundStyle(DeskTheme.textTertiary)
+                    Button("切换模式") {
                         state.showCollabPopover = true
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(DeskTheme.textSecondary)
+                    .foregroundStyle(DeskTheme.blue)
                     .disabled(state.isStreaming)
                 }
             }
@@ -367,6 +365,232 @@ private struct HuddleMascotTrioStage: View {
                     .overlay(Capsule().stroke(DeskTheme.hairline, lineWidth: 0.8))
             )
         }
+    }
+
+    private func blobCell(brand: AIBrand, name: String, size: CGFloat) -> some View {
+        AgentBlobMascotView(
+            brand: brand,
+            mood: mood(for: brand),
+            gazeX: gazeX(for: brand),
+            size: size,
+            roleTag: roleLabel(for: brand),
+            nameLabel: name,
+            modelBadge: state.activeModelBadge(for: brand),
+            speechSnippet: speechSnippet(for: brand),
+            onTap: {
+                guard !state.isStreaming else { return }
+                editingBlobBrand = brand
+            }
+        )
+        .help("点击配置 \(name) 小团子的具体模型与参数")
+        .popover(
+            isPresented: Binding(
+                get: { editingBlobBrand == brand },
+                set: { if !$0 && editingBlobBrand == brand { editingBlobBrand = nil } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            BlobModelConfigPopover(state: state, brand: brand) {
+                editingBlobBrand = nil
+            }
+        }
+    }
+}
+
+// MARK: - Per-Blob Model & Personality Config Popover (Click Any Blob!)
+
+private struct BlobModelConfigPopover: View {
+    @ObservedObject var state: AppState
+    let brand: AIBrand
+    let onDismiss: () -> Void
+
+    @State private var customModelDraft: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                BrandLogoView(brand: brand, size: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(brand.displayName) 小团子模型配置")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textPrimary)
+                    Text("当前：\(state.activeModelBadge(for: brand))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                }
+                Spacer()
+            }
+
+            Rectangle().fill(DeskTheme.hairline).frame(height: 0.7)
+
+            switch brand {
+            case .gemini:
+                if !state.agyGeminiModels.isEmpty {
+                    Text("选择 Antigravity Gemini 模型")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    ForEach(state.agyGeminiModels) { choice in
+                        let selected = state.preferredAgyGeminiModelId.isEmpty
+                            ? (choice.value == state.agyGeminiModels.first?.value)
+                            : (choice.value == state.preferredAgyGeminiModelId)
+                        PopoverOptionRow(
+                            title: choice.name,
+                            isSelected: selected,
+                            accentColor: AIBrand.gemini.accentColor
+                        ) {
+                            BrandLogoView(brand: .gemini, size: 14)
+                        } action: {
+                            state.preferredAgyGeminiModelId = choice.value
+                            onDismiss()
+                        }
+                    }
+                } else {
+                    Text("等待 Antigravity 引擎就绪后自动拉取 Gemini 型号列表")
+                        .font(.system(size: 11.2))
+                        .foregroundStyle(DeskTheme.textSecondary)
+                }
+
+            case .codex:
+                Text("选择 OpenAI Codex 模型")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(DeskTheme.textTertiary)
+
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(AppState.codexModelChoices, id: \.value) { item in
+                            PopoverOptionRow(
+                                title: item.name,
+                                subtitle: item.desc,
+                                isSelected: state.selectedCodexModel == item.value,
+                                accentColor: AIBrand.codex.accentColor
+                            ) {
+                                BrandLogoView(brand: .codex, size: 14)
+                            } action: {
+                                state.selectedCodexModel = item.value
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 200)
+
+                // Codex Reasoning Effort selector
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("推理强度 (model_reasoning_effort)")
+                        .font(.system(size: 10.2, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    HStack(spacing: 4) {
+                        ForEach(AppState.codexEffortChoices, id: \.value) { eff in
+                            let sel = state.selectedCodexEffort == eff.value
+                            Button(eff.name) {
+                                state.selectedCodexEffort = eff.value
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.2, weight: sel ? .semibold : .regular))
+                            .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(sel ? AIBrand.codex.accentColor : Color.white.opacity(0.05)))
+                        }
+                    }
+                }
+
+                // Custom model ID input
+                HStack(spacing: 6) {
+                    TextField("自定义模型 ID，如 gpt-5.4-mini", text: $customModelDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(DeskTheme.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.windowBackground))
+                    Button("应用") {
+                        let m = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !m.isEmpty {
+                            state.selectedCodexModel = m
+                            customModelDraft = ""
+                            onDismiss()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AIBrand.codex.accentColor)
+                }
+
+            case .claude:
+                if state.claudeCodeStatus.isAvailable {
+                    Toggle("优先使用独立 Claude Code CLI", isOn: $state.preferClaudeCLIForTrio)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.system(size: 11))
+                }
+
+                if state.preferClaudeCLIForTrio && state.claudeCodeStatus.isAvailable {
+                    Text("Claude Code CLI 模型")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    ForEach(AppState.claudeCodeModelChoices, id: \.value) { item in
+                        PopoverOptionRow(
+                            title: item.name,
+                            subtitle: item.desc,
+                            isSelected: state.selectedClaudeCodeModel == item.value,
+                            accentColor: AIBrand.claude.accentColor
+                        ) {
+                            BrandLogoView(brand: .claude, size: 14)
+                        } action: {
+                            state.selectedClaudeCodeModel = item.value
+                            onDismiss()
+                        }
+                    }
+                } else if !state.agyClaudeModels.isEmpty {
+                    Text("选择 Antigravity Claude 模型")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    ForEach(state.agyClaudeModels) { choice in
+                        let selected = state.preferredAgyClaudeModelId.isEmpty
+                            ? (choice.value == state.agyClaudeModels.first?.value)
+                            : (choice.value == state.preferredAgyClaudeModelId)
+                        PopoverOptionRow(
+                            title: choice.name,
+                            isSelected: selected,
+                            accentColor: AIBrand.claude.accentColor
+                        ) {
+                            BrandLogoView(brand: .claude, size: 14)
+                        } action: {
+                            state.preferredAgyClaudeModelId = choice.value
+                            onDismiss()
+                        }
+                    }
+                } else {
+                    Text("等待 Antigravity 引擎就绪，或安装 `claude` CLI")
+                        .font(.system(size: 11.2))
+                        .foregroundStyle(DeskTheme.textSecondary)
+                }
+
+                // Review style preset
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("审查官性格风格")
+                        .font(.system(size: 10.2, weight: .semibold))
+                        .foregroundStyle(DeskTheme.textTertiary)
+                    HStack(spacing: 4) {
+                        ForEach(ReviewStylePreset.allCases) { style in
+                            let sel = state.collabConfig.reviewStyle == style
+                            Button(style.title) {
+                                state.collabConfig.reviewStyle = style
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.2, weight: sel ? .semibold : .regular))
+                            .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(sel ? AIBrand.claude.accentColor : Color.white.opacity(0.05)))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 296)
+        .background(DeskTheme.popoverSurface)
     }
 }
 
@@ -430,6 +654,8 @@ private struct HuddleEpisodeCard: View {
     let isLatestActive: Bool
     let directorBrand: AIBrand
     let workerBrand: AIBrand
+    let isTrioMode: Bool
+    let lastVerifyResult: VerifyRunResult?
     let onOpenDiff: (String?) -> Void
 
     @State private var showInternalDiscussion: Bool = false
@@ -570,15 +796,30 @@ private struct HuddleEpisodeCard: View {
                     .foregroundStyle(DeskTheme.textPrimary)
 
                 HStack(spacing: 4) {
-                    BrandLogoView(brand: directorBrand, size: 12)
-                    Text("×")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(DeskTheme.textTertiary)
-                    BrandLogoView(brand: workerBrand, size: 12)
+                    if isTrioMode {
+                        BrandLogoView(brand: .gemini, size: 11.5)
+                        BrandLogoView(brand: .codex, size: 11.5)
+                        BrandLogoView(brand: .claude, size: 11.5)
+                    } else {
+                        BrandLogoView(brand: directorBrand, size: 12)
+                        Text("×")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(DeskTheme.textTertiary)
+                        BrandLogoView(brand: workerBrand, size: 12)
+                    }
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
                 .background(Capsule().fill(Color.white.opacity(0.05)))
+
+                if let v = lastVerifyResult, !v.command.isEmpty {
+                    Text(v.succeeded ? "✅ 验证通过" : "⚠️ 验证 exit \(v.exitCode)")
+                        .font(.system(size: 9.8, weight: .medium, design: .monospaced))
+                        .foregroundStyle(v.succeeded ? DeskTheme.green : DeskTheme.amber)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 5).fill((v.succeeded ? DeskTheme.green : DeskTheme.amber).opacity(0.12)))
+                }
 
                 Spacer()
 
@@ -586,15 +827,28 @@ private struct HuddleEpisodeCard: View {
                     Button {
                         onOpenDiff(nil)
                     } label: {
-                        Label("查看改动 Diff (\(episode.allChangedFiles.count))", systemImage: "arrow.triangle.branch")
+                        Label("Diff (\(episode.allChangedFiles.count))", systemImage: "arrow.triangle.branch")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(DeskTheme.blue)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 7.5)
                             .padding(.vertical, 3.5)
                             .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.blue.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
                 }
+
+                Button {
+                    exportMarkdown(title: episode.userMessage.text, body: cleanedBody)
+                } label: {
+                    Label("导出", systemImage: "square.and.arrow.up")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(DeskTheme.textSecondary)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3.5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .help("将最终交付结果导出为 Markdown 文件")
 
                 Button {
                     let pb = NSPasteboard.general
@@ -606,10 +860,10 @@ private struct HuddleEpisodeCard: View {
                         copiedResult = false
                     }
                 } label: {
-                    Label(copiedResult ? "已复制" : "复制结果", systemImage: copiedResult ? "checkmark" : "doc.on.doc")
+                    Label(copiedResult ? "已复制" : "复制", systemImage: copiedResult ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(copiedResult ? DeskTheme.green : DeskTheme.textSecondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7.5)
                         .padding(.vertical, 3.5)
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
                 }
@@ -670,6 +924,17 @@ private struct HuddleEpisodeCard: View {
                         .stroke(DeskTheme.green.opacity(0.32), lineWidth: 0.9)
                 )
         )
+    }
+
+    private func exportMarkdown(title: String, body: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "AGYSpark-Result.md"
+        panel.allowedContentTypes = [.plainText]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            let doc = "# 任务目标\n\n\(title)\n\n---\n\n# 最终交付结果\n\n\(body)\n"
+            try? doc.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func cleanVerdictMarkers(from raw: String) -> String {

@@ -22,10 +22,12 @@ struct AgentBlobMascotView: View {
     let size: CGFloat
     var roleTag: String? = nil
     var nameLabel: String? = nil
+    var modelBadge: String? = nil
     var speechSnippet: String? = nil
+    var onTap: (() -> Void)? = nil
 
     @State private var isBlinking = false
-    @State private var phaseOffset: Double = 0
+    @State private var isHovered = false
 
     private var blobColor: Color {
         switch brand {
@@ -174,12 +176,19 @@ struct AgentBlobMascotView: View {
                 }
                 .frame(width: size * 1.25, height: size * 1.08)
 
-                // Clean label + role chip underneath
+                // Clean label + role chip + concrete model badge underneath
                 if let nameLabel {
                     VStack(spacing: 3) {
-                        Text(nameLabel)
-                            .font(.system(size: 12, weight: mood == .standby ? .medium : .semibold))
-                            .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : DeskTheme.textPrimary)
+                        HStack(spacing: 4) {
+                            Text(nameLabel)
+                                .font(.system(size: 12, weight: mood == .standby ? .medium : .semibold))
+                                .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : DeskTheme.textPrimary)
+                            if isHovered && onTap != nil {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(blobColor)
+                            }
+                        }
 
                         if let roleTag, !roleTag.isEmpty {
                             Text(roleTag)
@@ -196,9 +205,28 @@ struct AgentBlobMascotView: View {
                                         )
                                 )
                         }
+
+                        if let modelBadge, !modelBadge.isEmpty {
+                            Text(modelBadge)
+                                .font(.system(size: 9.3, weight: .medium, design: .monospaced))
+                                .foregroundStyle(isHovered ? DeskTheme.textPrimary : DeskTheme.textTertiary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 118)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                        .fill(isHovered ? DeskTheme.surfaceHover : Color.clear)
+                                )
+                        }
                     }
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onTap?()
+            }
+            .onHover { isHovered = $0 }
         }
         .task {
             // Natural staggered eye blinking loop

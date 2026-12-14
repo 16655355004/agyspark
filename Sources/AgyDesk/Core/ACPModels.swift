@@ -125,6 +125,8 @@ enum CollabAgentChoice: String, CaseIterable, Identifiable, Sendable, Codable {
 }
 
 enum CollabWorkflowMode: String, CaseIterable, Identifiable, Sendable, Codable {
+    case trioPipeline
+    case trioRoundtable
     case planExecuteReview
     case executeThenReview
     case dualDebate
@@ -133,52 +135,166 @@ enum CollabWorkflowMode: String, CaseIterable, Identifiable, Sendable, Codable {
 
     var title: String {
         switch self {
+        case .trioPipeline: return "铁三角流水线（三团子全员）"
+        case .trioRoundtable: return "三方大乱斗会诊（三团子辩论）"
         case .planExecuteReview: return "指挥 → 执行 → 审查闭环"
         case .executeThenReview: return "直接执行 → 交叉审查"
-        case .dualDebate: return "双引擎平行会诊"
+        case .dualDebate: return "双引擎互相追问会诊"
         }
     }
 
     var shortTitle: String {
         switch self {
+        case .trioPipeline: return "铁三角"
+        case .trioRoundtable: return "三方会诊"
         case .planExecuteReview: return "指挥闭环"
         case .executeThenReview: return "交叉审查"
-        case .dualDebate: return "平行会诊"
+        case .dualDebate: return "双人会诊"
         }
     }
 
     var subtitle: String {
         switch self {
+        case .trioPipeline:
+            return "Gemini 规划架构 → Codex 编码落地（自动编译自愈）→ Claude 严苛审查并定稿"
+        case .trioRoundtable:
+            return "Gemini、Codex、Claude 三方轮番发表观点、互相挑刺质疑，最后汇总最佳结论"
         case .planExecuteReview:
             return "主控方规划派单 → 执行方动手改代码 → 自动提取 Git Diff 送审，未通过自动打回修复"
         case .executeThenReview:
             return "执行方直接完成任务 → 自动将改动 Diff 交给审查官验收，发现问题自动打回返工"
         case .dualDebate:
-            return "两个引擎独立分析同一问题 → 主控方交叉对比并综合出最优最终方案"
+            return "两个引擎针对同一问题互相提问挑刺 → 交叉比对并融合出最优最终结论"
         }
     }
 
     var icon: String {
         switch self {
+        case .trioPipeline: return "triangle.fill"
+        case .trioRoundtable: return "person.3.fill"
         case .planExecuteReview: return "arrow.triangle.2.circlepath"
         case .executeThenReview: return "checkmark.shield"
         case .dualDebate: return "person.2.wave.2"
         }
     }
+
+    var isTrioMode: Bool {
+        self == .trioPipeline || self == .trioRoundtable
+    }
+}
+
+enum ReviewStylePreset: String, CaseIterable, Identifiable, Sendable, Codable {
+    case balanced
+    case strict
+    case securityFocused
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .balanced: return "平衡实用"
+        case .strict: return "严格毒舌"
+        case .securityFocused: return "安全并发优先"
+        }
+    }
+
+    var promptDirective: String {
+        switch self {
+        case .balanced:
+            return "请以务实高效的资深架构师标准审查：重点抓真实 Bug、逻辑缺漏与可维护性，不吹毛求疵。"
+        case .strict:
+            return "请以极其严苛、追求极致代码质量的首席工程师标准审查：任何边界隐患、潜在崩溃、坏味道或偷懒实现都必须毫不留情打回。"
+        case .securityFocused:
+            return "请重点聚焦安全漏洞、竞态/并发安全、内存泄漏、权限越界与异常恢复路径进行深度审查。"
+        }
+    }
+}
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable, Sendable, Codable {
+    case dark
+    case light
+    case system
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: return "深色"
+        case .light: return "浅色"
+        case .system: return "跟随系统"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .dark: return "moon.fill"
+        case .light: return "sun.max.fill"
+        case .system: return "circle.lefthalf.filled"
+        }
+    }
+}
+
+struct VerifyRunResult: Equatable, Sendable {
+    let command: String
+    let exitCode: Int32
+    let outputTail: String
+    let durationSeconds: TimeInterval
+    let ranAt: Date
+
+    var succeeded: Bool { exitCode == 0 }
 }
 
 struct CollabConfig: Equatable, Sendable, Codable {
     var isEnabled: Bool = false
-    var mode: CollabWorkflowMode = .planExecuteReview
+    var mode: CollabWorkflowMode = .trioPipeline
     var director: CollabAgentChoice = .agyGemini
     var worker: CollabAgentChoice = .codex
     var maxReviewRounds: Int = 2
     var autoFixOnReject: Bool = true
+    var autoVerifyBuild: Bool = true
+    var reviewStyle: ReviewStylePreset = .balanced
 
     mutating func swapRoles() {
         let prev = director
         director = worker
         worker = prev
+    }
+
+    init(
+        isEnabled: Bool = false,
+        mode: CollabWorkflowMode = .trioPipeline,
+        director: CollabAgentChoice = .agyGemini,
+        worker: CollabAgentChoice = .codex,
+        maxReviewRounds: Int = 2,
+        autoFixOnReject: Bool = true,
+        autoVerifyBuild: Bool = true,
+        reviewStyle: ReviewStylePreset = .balanced
+    ) {
+        self.isEnabled = isEnabled
+        self.mode = mode
+        self.director = director
+        self.worker = worker
+        self.maxReviewRounds = maxReviewRounds
+        self.autoFixOnReject = autoFixOnReject
+        self.autoVerifyBuild = autoVerifyBuild
+        self.reviewStyle = reviewStyle
+    }
+
+    // Resilient decoding so existing saved v0.3.x CollabConfig upgrades seamlessly
+    enum CodingKeys: String, CodingKey {
+        case isEnabled, mode, director, worker, maxReviewRounds, autoFixOnReject, autoVerifyBuild, reviewStyle
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        self.mode = try c.decodeIfPresent(CollabWorkflowMode.self, forKey: .mode) ?? .trioPipeline
+        self.director = try c.decodeIfPresent(CollabAgentChoice.self, forKey: .director) ?? .agyGemini
+        self.worker = try c.decodeIfPresent(CollabAgentChoice.self, forKey: .worker) ?? .codex
+        self.maxReviewRounds = try c.decodeIfPresent(Int.self, forKey: .maxReviewRounds) ?? 2
+        self.autoFixOnReject = try c.decodeIfPresent(Bool.self, forKey: .autoFixOnReject) ?? true
+        self.autoVerifyBuild = try c.decodeIfPresent(Bool.self, forKey: .autoVerifyBuild) ?? true
+        self.reviewStyle = try c.decodeIfPresent(ReviewStylePreset.self, forKey: .reviewStyle) ?? .balanced
     }
 }
 
