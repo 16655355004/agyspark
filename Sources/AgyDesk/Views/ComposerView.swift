@@ -443,7 +443,7 @@ struct ComposerView: View {
                                     Text("插话")
                                         .font(.system(size: 11.2, weight: .semibold))
                                 }
-                                .foregroundStyle(Color.black.opacity(0.9))
+                                .foregroundStyle(DeskTheme.accentButtonForeground)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5.5)
                                 .background(Capsule().fill(DeskTheme.blue))
@@ -471,7 +471,7 @@ struct ComposerView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("停止生成 (Esc)")
+                        .help("停止生成 (⌘.)")
                     } else {
                         let canSend = state.isComposerReady
                             && (!state.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.attachments.isEmpty)
@@ -486,11 +486,11 @@ struct ComposerView: View {
                         } label: {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 12.5, weight: .bold))
-                                .foregroundStyle(canSend ? Color.black.opacity(0.92) : DeskTheme.textTertiary)
+                                .foregroundStyle(canSend ? DeskTheme.invertedText : DeskTheme.textTertiary)
                                 .frame(width: 28, height: 28)
                                 .background(
                                     Circle()
-                                        .fill(canSend ? DeskTheme.textPrimary : Color.white.opacity(0.07))
+                                        .fill(canSend ? DeskTheme.textPrimary : DeskTheme.pillFill)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -1140,7 +1140,7 @@ struct NativeIMESafeTextView: NSViewRepresentable {
         tv.insertionPointColor = accentColor
         tv.selectedTextAttributes = [
             .backgroundColor: accentColor.withAlphaComponent(0.28),
-            .foregroundColor: NSColor.white
+            .foregroundColor: DeskTheme.primaryTextNSColor
         ]
         tv.textContainerInset = NSSize(width: 2, height: 6)
         tv.isVerticallyResizable = true
@@ -1164,8 +1164,12 @@ struct NativeIMESafeTextView: NSViewRepresentable {
         tv.onTab = onTab
         tv.onEscape = onEscape
         tv.onPasteImage = onPasteImage
-        tv.placeholderString = placeholder
-        tv.textColor = DeskTheme.primaryTextNSColor
+        if tv.placeholderString != placeholder {
+            tv.placeholderString = placeholder
+            if tv.string.isEmpty {
+                tv.needsDisplay = true
+            }
+        }
         tv.insertionPointColor = accentColor
         tv.isEditable = !isDisabled
 

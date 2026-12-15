@@ -24,14 +24,6 @@ enum AIBrand: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    var secondaryAccentColor: Color {
-        switch self {
-        case .gemini: return Color(red: 0.64, green: 0.58, blue: 0.98)
-        case .claude: return Color(red: 0.94, green: 0.68, blue: 0.49)
-        case .codex: return Color(red: 0.32, green: 0.70, blue: 0.94)
-        }
-    }
-
     static func resolve(modelName: String?) -> AIBrand {
         guard let raw = modelName?.lowercased(), !raw.isEmpty else {
             return .gemini
@@ -239,7 +231,6 @@ struct VerifyRunResult: Equatable, Sendable {
     let exitCode: Int32
     let outputTail: String
     let durationSeconds: TimeInterval
-    let ranAt: Date
 
     var succeeded: Bool { exitCode == 0 }
 }
@@ -336,9 +327,8 @@ struct GitWorkspaceStatus: Equatable, Sendable {
     let isGitRepo: Bool
     let branchName: String
     let changes: [GitFileChange]
-    let updatedAt: Date
 
-    static let empty = GitWorkspaceStatus(isGitRepo: false, branchName: "", changes: [], updatedAt: Date())
+    static let empty = GitWorkspaceStatus(isGitRepo: false, branchName: "", changes: [])
 }
 
 struct GitCheckpoint: Identifiable, Equatable, Sendable {
@@ -347,7 +337,6 @@ struct GitCheckpoint: Identifiable, Equatable, Sendable {
     let commitOrStashRef: String
     let branchName: String
     let createdAt: Date
-    let changedFileCount: Int
 }
 
 struct WorkspaceFileEntry: Identifiable, Equatable, Sendable {
@@ -415,14 +404,6 @@ enum JSONValue: Sendable, Equatable {
         }
     }
 
-    var doubleValue: Double? {
-        switch self {
-        case .double(let d): return d
-        case .int(let i): return Double(i)
-        default: return nil
-        }
-    }
-
     var boolValue: Bool? {
         if case .bool(let b) = self { return b }
         return nil
@@ -464,12 +445,6 @@ struct ACPConfigOption: Identifiable, Equatable, Sendable {
     let options: [ACPConfigChoice]
 }
 
-struct ACPModelEntry: Identifiable, Equatable, Sendable {
-    let modelId: String
-    let name: String
-    var id: String { modelId }
-}
-
 struct ACPSessionSummary: Identifiable, Equatable, Sendable {
     let sessionId: String
     let cwd: String
@@ -501,20 +476,9 @@ struct ACPAvailableCommand: Identifiable, Equatable, Sendable {
     var id: String { name }
 }
 
-struct ACPInitializeInfo: Sendable {
-    let serverName: String
-    let serverVersion: String
-    let supportsImages: Bool
-    let supportsEmbeddedContext: Bool
-    let supportsLoadSession: Bool
-    let supportsListSessions: Bool
-}
-
 struct ACPSessionInitResult: Sendable {
     let sessionId: String
     let configOptions: [ACPConfigOption]
-    let currentModelId: String?
-    let availableModels: [ACPModelEntry]
     let tierName: String?
 }
 
@@ -653,10 +617,6 @@ struct ACPPermissionOption: Identifiable, Equatable, Sendable {
 
     var isAllow: Bool {
         kind.contains("allow") || optionId.lowercased().contains("allow")
-    }
-
-    var isAlways: Bool {
-        kind.contains("always") || optionId.lowercased().contains("always")
     }
 
     var localizedTitle: String {
@@ -826,10 +786,6 @@ struct AgyQuotaGroup: Identifiable, Equatable, Sendable {
 
     var fiveHourBucket: AgyQuotaBucket? {
         buckets.first { $0.window.lowercased() == "5h" }
-    }
-
-    var weeklyBucket: AgyQuotaBucket? {
-        buckets.first { $0.window.lowercased() == "weekly" }
     }
 }
 

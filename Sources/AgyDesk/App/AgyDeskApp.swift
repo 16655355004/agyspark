@@ -7,6 +7,7 @@ final class AgyDeskAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ProcessSupervisor.installSignalGuards()
         NSApp.setActivationPolicy(.regular)
         appState?.applyAppearanceMode()
         setupStatusBarItem()
@@ -40,9 +41,7 @@ final class AgyDeskAppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "AGYSpark")
-            img?.isTemplate = true
-            btn.image = img
+            btn.image = makeBlobMascotStatusIcon()
             btn.toolTip = "AGYSpark — 点击唤起工作区"
         }
 
@@ -75,6 +74,78 @@ final class AgyDeskAppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = item
     }
 
+    /// Vector template icon of AGYSpark's signature cute Blob mascot (小团子).
+    /// Renders crisply at any Retina scale and adapts automatically to light/dark menu bars.
+    private func makeBlobMascotStatusIcon() -> NSImage {
+        let size: CGFloat = 18
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let s = min(rect.width, rect.height)
+            let ox = (rect.width - s) * 0.5
+            let oy = (rect.height - s) * 0.5
+
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * s, y: oy + y * s)
+            }
+
+            let path = CGMutablePath()
+
+            // Cute plump mochi-blob silhouette matching AGYSpark's CollabBlobMascots
+            path.move(to: pt(0.50, 0.10))
+            path.addCurve(
+                to: pt(0.93, 0.61),
+                control1: pt(0.76, 0.10),
+                control2: pt(0.93, 0.31)
+            )
+            path.addCurve(
+                to: pt(0.50, 0.91),
+                control1: pt(0.93, 0.83),
+                control2: pt(0.76, 0.91)
+            )
+            path.addCurve(
+                to: pt(0.07, 0.61),
+                control1: pt(0.24, 0.91),
+                control2: pt(0.07, 0.83)
+            )
+            path.addCurve(
+                to: pt(0.50, 0.10),
+                control1: pt(0.07, 0.31),
+                control2: pt(0.24, 0.10)
+            )
+            path.closeSubpath()
+
+            // Two crisp vertical capsule eyes (knocked out via even-odd fill)
+            let eyeW = s * 0.118
+            let eyeH = s * 0.245
+            let eyeCenterY = oy + s * 0.545
+            let eyeOffsetX = s * 0.132
+            let centerX = ox + s * 0.50
+
+            let leftEye = CGRect(
+                x: centerX - eyeOffsetX - eyeW * 0.5,
+                y: eyeCenterY - eyeH * 0.5,
+                width: eyeW,
+                height: eyeH
+            )
+            let rightEye = CGRect(
+                x: centerX + eyeOffsetX - eyeW * 0.5,
+                y: eyeCenterY - eyeH * 0.5,
+                width: eyeW,
+                height: eyeH
+            )
+            path.addRoundedRect(in: leftEye, cornerWidth: eyeW * 0.5, cornerHeight: eyeW * 0.5)
+            path.addRoundedRect(in: rightEye, cornerWidth: eyeW * 0.5, cornerHeight: eyeW * 0.5)
+
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.addPath(path)
+            ctx.fillPath(using: .evenOdd)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "AGYSpark"
+        return image
+    }
+
     private func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let win = NSApp.windows.first(where: { $0.canBecomeKey }) {
@@ -102,7 +173,6 @@ final class AgyDeskAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleQuit() {
-        appState?.shutdownSync()
         NSApp.terminate(nil)
     }
 }
@@ -118,9 +188,6 @@ struct AGYSparkApp: App {
                 .onAppear {
                     delegate.appState = state
                     state.bootstrap()
-                }
-                .onOpenURL { url in
-                    state.handleIncomingURL(url)
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -150,11 +217,15 @@ struct AGYSparkApp: App {
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
-                Button("关闭当前标签页") {
-                    state.closeTab(state.activeTabId)
+                Button(state.tabs.count > 1 ? "关闭当前标签页" : "关闭窗口") {
+                    if state.tabs.count > 1 {
+                        state.closeTab(state.activeTabId)
+                    } else {
+                        NSApp.keyWindow?.performClose(nil)
+                    }
                 }
                 .keyboardShortcut("w", modifiers: .command)
-                .disabled(state.tabs.count <= 1 || state.isStreaming)
+                .disabled(state.tabs.count > 1 && state.isStreaming)
 
                 Divider()
 
@@ -173,7 +244,7 @@ struct AGYSparkApp: App {
                 Button("停止生成") {
                     state.stopGeneration()
                 }
-                .keyboardShortcut(.escape, modifiers: [])
+                .keyboardShortcut(".", modifiers: .command)
                 .disabled(!state.isStreaming)
 
                 Button("开关小团子多引擎联动") {

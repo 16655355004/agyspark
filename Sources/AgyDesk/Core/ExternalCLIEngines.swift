@@ -14,7 +14,6 @@ enum ExternalTurnEvent: Sendable {
 struct ExternalTurnResult: Sendable {
     let sessionId: String?
     let finalText: String
-    let thinkingText: String
     let usage: TurnUsage?
     let wasCanceled: Bool
 }
@@ -109,56 +108,17 @@ enum ExternalCLIDiscovery {
     }
 
     static func checkVersion(binaryPath: String) async -> String {
-        await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: binaryPath)
-            proc.arguments = ["--version"]
-            proc.standardInput = FileHandle.nullDevice
-            proc.environment = environmentForBinary(at: binaryPath)
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = errPipe
-
-            let collector = LineAccumulator()
-            outPipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; return }
-                collector.append(d)
-            }
-            errPipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; return }
-            }
-
-            do {
-                try proc.run()
-            } catch {
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                return ""
-            }
-
-            ProcessSupervisor.shared.register(proc)
-            let timeoutItem = DispatchWorkItem {
-                if proc.isRunning {
-                    ProcessSupervisor.shared.terminate(proc, graceSeconds: 0.3)
-                }
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: timeoutItem)
-            proc.waitUntilExit()
-            timeoutItem.cancel()
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            ProcessSupervisor.shared.unregister(pid: proc.processIdentifier)
-
-            let firstLine = collector.fullString()
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first(where: { !$0.isEmpty }) ?? ""
-            return firstLine
-        }.value
+        let res = await ProcessRunner.run(
+            executablePath: binaryPath,
+            arguments: ["--version"],
+            environment: environmentForBinary(at: binaryPath),
+            timeout: 5,
+            stdoutLimit: 16_000
+        )
+        return res.stdout
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
     }
 }
 
@@ -255,17 +215,23 @@ actor CodexCLIClient {
         proc.standardError = errPipe
 
         let parser = CodexStreamParser(cwd: cwd, onEvent: onEvent)
-        let lineSplitter = NDJSONLineSplitter()
-        let stderrAccumulator = LineAccumulator()
+        let lineSplitter = SharedNDJSONSplitter()
+        let stderrAccumulator = LockedByteBuffer(limit: 128_000, keepTail: true)
+
+        let eofGroup = DispatchGroup()
+        eofGroup.enter()
+        eofGroup.enter()
+        let outDone = LockedOnceFlag()
+        let errDone = LockedOnceFlag()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                if outDone.markOnce() { eofGroup.leave() }
                 return
             }
-            let lines = lineSplitter.append(chunk)
-            for line in lines {
+            for line in lineSplitter.append(chunk) {
                 parser.process(line: line)
             }
         }
@@ -274,44 +240,61 @@ actor CodexCLIClient {
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                if errDone.markOnce() { eofGroup.leave() }
                 return
             }
             stderrAccumulator.append(chunk)
         }
 
-        do {
-            try proc.run()
-        } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            throw ExternalCLIError.launchFailed(error.localizedDescription)
-        }
+        let promptData = finalPrompt.data(using: .utf8)
+        let exitStatus: Int32 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                proc.terminationHandler = { finished in
+                    ProcessSupervisor.shared.unregister(pid: finished.processIdentifier)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = eofGroup.wait(timeout: .now() + 0.25)
+                        outPipe.fileHandleForReading.readabilityHandler = nil
+                        errPipe.fileHandleForReading.readabilityHandler = nil
+                        if outDone.markOnce() { eofGroup.leave() }
+                        if errDone.markOnce() { eofGroup.leave() }
+                        continuation.resume(returning: finished.terminationStatus)
+                    }
+                }
 
-        activeProcess = proc
-        ProcessSupervisor.shared.register(proc)
+                do {
+                    try proc.run()
+                } catch {
+                    proc.terminationHandler = nil
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    if outDone.markOnce() { eofGroup.leave() }
+                    if errDone.markOnce() { eofGroup.leave() }
+                    continuation.resume(throwing: ExternalCLIError.launchFailed(error.localizedDescription))
+                    return
+                }
 
-        // Write full prompt to stdin and close EOF
-        if let promptData = finalPrompt.data(using: .utf8) {
-            try? inPipe.fileHandleForWriting.write(contentsOf: promptData)
-        }
-        try? inPipe.fileHandleForWriting.close()
+                activeProcess = proc
+                ProcessSupervisor.shared.register(proc)
 
-        let exitStatus: Int32 = await withCheckedContinuation { continuation in
-            proc.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
+                // Write prompt asynchronously off the actor executor to avoid >64KB pipe deadlock
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if let promptData {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: promptData)
+                    }
+                    try? inPipe.fileHandleForWriting.close()
+                }
             }
+        } onCancel: {
+            Task { await self.cancelCurrentRun() }
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        ProcessSupervisor.shared.unregister(pid: proc.processIdentifier)
         activeProcess = nil
 
         for remainder in lineSplitter.flush() {
             parser.process(line: remainder)
         }
 
-        let canceled = isCanceling
+        let canceled = isCanceling || Task.isCancelled
         isCanceling = false
 
         let snapshot = parser.snapshot()
@@ -329,7 +312,6 @@ actor CodexCLIClient {
         return ExternalTurnResult(
             sessionId: snapshot.threadId ?? resumeThreadId,
             finalText: snapshot.finalText,
-            thinkingText: snapshot.thinkingText,
             usage: snapshot.usage,
             wasCanceled: canceled
         )
@@ -572,7 +554,7 @@ private final class CodexStreamParser: @unchecked Sendable {
             let delta = String(fullText[startIdx...])
             emittedReasoningLengths[itemId] = fullText.count
             if prevLen == 0 && !accumulatedThinking.isEmpty {
-                accumulatedThinking += "\n"
+                accumulatedThinking += "\n" + delta
                 return "\n" + delta
             }
             accumulatedThinking += delta
@@ -584,7 +566,7 @@ private final class CodexStreamParser: @unchecked Sendable {
             let delta = String(fullText[startIdx...])
             emittedItemTextLengths[itemId] = fullText.count
             if prevLen == 0 && !accumulatedText.isEmpty {
-                accumulatedText += "\n\n"
+                accumulatedText += "\n\n" + delta
                 return "\n\n" + delta
             }
             accumulatedText += delta
@@ -664,13 +646,20 @@ actor ClaudeCodeCLIClient {
         proc.standardError = errPipe
 
         let parser = ClaudeCodeStreamParser(cwd: cwd, onEvent: onEvent)
-        let lineSplitter = NDJSONLineSplitter()
-        let stderrAccumulator = LineAccumulator()
+        let lineSplitter = SharedNDJSONSplitter()
+        let stderrAccumulator = LockedByteBuffer(limit: 128_000, keepTail: true)
+
+        let eofGroup = DispatchGroup()
+        eofGroup.enter()
+        eofGroup.enter()
+        let outDone = LockedOnceFlag()
+        let errDone = LockedOnceFlag()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                if outDone.markOnce() { eofGroup.leave() }
                 return
             }
             for line in lineSplitter.append(chunk) {
@@ -682,43 +671,60 @@ actor ClaudeCodeCLIClient {
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                if errDone.markOnce() { eofGroup.leave() }
                 return
             }
             stderrAccumulator.append(chunk)
         }
 
-        do {
-            try proc.run()
-        } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            throw ExternalCLIError.launchFailed(error.localizedDescription)
-        }
+        let promptData = finalPrompt.data(using: .utf8)
+        let exitStatus: Int32 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                proc.terminationHandler = { finished in
+                    ProcessSupervisor.shared.unregister(pid: finished.processIdentifier)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = eofGroup.wait(timeout: .now() + 0.25)
+                        outPipe.fileHandleForReading.readabilityHandler = nil
+                        errPipe.fileHandleForReading.readabilityHandler = nil
+                        if outDone.markOnce() { eofGroup.leave() }
+                        if errDone.markOnce() { eofGroup.leave() }
+                        continuation.resume(returning: finished.terminationStatus)
+                    }
+                }
 
-        activeProcess = proc
-        ProcessSupervisor.shared.register(proc)
+                do {
+                    try proc.run()
+                } catch {
+                    proc.terminationHandler = nil
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    if outDone.markOnce() { eofGroup.leave() }
+                    if errDone.markOnce() { eofGroup.leave() }
+                    continuation.resume(throwing: ExternalCLIError.launchFailed(error.localizedDescription))
+                    return
+                }
 
-        if let promptData = finalPrompt.data(using: .utf8) {
-            try? inPipe.fileHandleForWriting.write(contentsOf: promptData)
-        }
-        try? inPipe.fileHandleForWriting.close()
+                activeProcess = proc
+                ProcessSupervisor.shared.register(proc)
 
-        let exitStatus: Int32 = await withCheckedContinuation { continuation in
-            proc.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if let promptData {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: promptData)
+                    }
+                    try? inPipe.fileHandleForWriting.close()
+                }
             }
+        } onCancel: {
+            Task { await self.cancelCurrentRun() }
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        ProcessSupervisor.shared.unregister(pid: proc.processIdentifier)
         activeProcess = nil
 
         for remainder in lineSplitter.flush() {
             parser.process(line: remainder)
         }
 
-        let canceled = isCanceling
+        let canceled = isCanceling || Task.isCancelled
         isCanceling = false
 
         let snapshot = parser.snapshot()
@@ -736,7 +742,6 @@ actor ClaudeCodeCLIClient {
         return ExternalTurnResult(
             sessionId: snapshot.sessionId ?? resumeSessionId,
             finalText: snapshot.finalText,
-            thinkingText: snapshot.thinkingText,
             usage: snapshot.usage,
             wasCanceled: canceled
         )
@@ -857,19 +862,19 @@ private final class ClaudeCodeStreamParser: @unchecked Sendable {
                         outputSummary: ""
                     )
                     onEvent(.toolCall(tool))
-                    if isEdit, let p = resolvedPaths.first {
-                        onEvent(.fileChanged(path: p, isCreated: isCreate))
-                    }
                 } else if bType == "text", let text = block["text"]?.stringValue, !text.isEmpty {
                     lock.lock()
                     let shouldEmit = !receivedPartialDeltas
+                    var emitChunk = text
                     if shouldEmit {
-                        if !accumulatedText.isEmpty { accumulatedText += "\n\n" }
-                        accumulatedText += text
+                        if !accumulatedText.isEmpty {
+                            emitChunk = "\n\n" + text
+                        }
+                        accumulatedText += emitChunk
                     }
                     lock.unlock()
                     if shouldEmit {
-                        onEvent(.textDelta(text))
+                        onEvent(.textDelta(emitChunk))
                     }
                 }
             }
@@ -880,7 +885,13 @@ private final class ClaudeCodeStreamParser: @unchecked Sendable {
             for block in blocks where block["type"]?.stringValue == "tool_result" {
                 guard let callId = block["tool_use_id"]?.stringValue else { continue }
                 let isErr = block["is_error"]?.boolValue ?? false
-                let outText = block["content"]?.stringValue ?? ""
+                let outText: String = {
+                    if let s = block["content"]?.stringValue { return s }
+                    if let arr = block["content"]?.arrayValue {
+                        return arr.compactMap { $0["text"]?.stringValue }.joined(separator: "\n")
+                    }
+                    return ""
+                }()
                 let tool = ACPToolCallItem(
                     id: "claude-\(callId)",
                     name: "",
@@ -951,63 +962,5 @@ private final class ClaudeCodeStreamParser: @unchecked Sendable {
     private func resolvePath(_ raw: String) -> String {
         if raw.hasPrefix("/") { return raw }
         return URL(fileURLWithPath: cwd).appendingPathComponent(raw).standardizedFileURL.path
-    }
-}
-
-// MARK: - Internal Thread-Safe Stream Helpers
-
-private final class NDJSONLineSplitter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var buffer = Data()
-
-    func append(_ chunk: Data) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(chunk)
-        var lines: [String] = []
-        while let nl = buffer.firstRange(of: Data([0x0A])) {
-            let lineData = buffer.subdata(in: buffer.startIndex..<nl.lowerBound)
-            buffer.removeSubrange(buffer.startIndex..<nl.upperBound)
-            if let str = String(data: lineData, encoding: .utf8), !str.isEmpty {
-                lines.append(str)
-            }
-        }
-        return lines
-    }
-
-    func flush() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !buffer.isEmpty else { return [] }
-        let str = String(data: buffer, encoding: .utf8) ?? ""
-        buffer.removeAll()
-        return str.isEmpty ? [] : [str]
-    }
-}
-
-private final class LineAccumulator: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    private let limit = 128_000
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        data.append(chunk)
-        if data.count > limit {
-            data.removeFirst(data.count - limit)
-        }
-        lock.unlock()
-    }
-
-    func fullString() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    func tail(maxChars: Int) -> String {
-        let str = fullString().trimmingCharacters(in: .whitespacesAndNewlines)
-        if str.count <= maxChars { return str }
-        return String(str.suffix(maxChars))
     }
 }

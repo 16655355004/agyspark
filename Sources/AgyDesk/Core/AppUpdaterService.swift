@@ -4,13 +4,11 @@ import CryptoKit
 import Foundation
 
 struct AppReleaseInfo: Equatable, Sendable {
-    let tagName: String
     let version: String
     let htmlURL: URL
     let zipAssetName: String
     let zipDownloadURL: URL
     let sha256DownloadURL: URL?
-    let releaseNotes: String
 }
 
 enum AppUpdateStatus: Equatable {
@@ -39,7 +37,6 @@ final class AppUpdaterService: ObservableObject {
     nonisolated static let repoOwner = "16655355004"
     nonisolated static let repoName = "agyspark"
     nonisolated static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
-    nonisolated static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
 
     @Published private(set) var status: AppUpdateStatus = .idle
     @Published var autoCheckEnabled: Bool {
@@ -76,7 +73,7 @@ final class AppUpdaterService: ObservableObject {
     private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.2"
     }
 
     var expectedBundleID: String {
@@ -85,11 +82,6 @@ final class AppUpdaterService: ObservableObject {
 
     var availableRelease: AppReleaseInfo? {
         if case .available(let info) = status { return info }
-        return nil
-    }
-
-    var readyRelease: AppReleaseInfo? {
-        if case .readyToRestart(let info) = status { return info }
         return nil
     }
 
@@ -112,6 +104,7 @@ final class AppUpdaterService: ObservableObject {
     }
 
     func start() {
+        stop()
         guard autoCheckEnabled else { return }
 
         let work = DispatchWorkItem { [weak self] in
@@ -251,9 +244,14 @@ final class AppUpdaterService: ObservableObject {
         clearStagedUpdate()
         status = .downloading(version: release.version, progress: 0.02)
 
+        let safeAssetName = URL(fileURLWithPath: release.zipAssetName).lastPathComponent
+        guard !safeAssetName.isEmpty, safeAssetName != ".", safeAssetName != ".." else {
+            status = silent ? .available(release) : .failed("更新包文件名异常，已中止下载")
+            return
+        }
         let stageBase = FileManager.default.temporaryDirectory
             .appendingPathComponent("AGYSparkUpdate-\(UUID().uuidString)", isDirectory: true)
-        let localZipURL = stageBase.appendingPathComponent(release.zipAssetName)
+        let localZipURL = stageBase.appendingPathComponent(safeAssetName)
 
         let delegate = ProgressDownloadDelegate(
             destinationStageDir: stageBase,
@@ -566,7 +564,6 @@ final class AppUpdaterService: ObservableObject {
             }
 
             let version = normalizeVersion(tagName)
-            let notes = (json["body"] as? String) ?? ""
 
             var zipAssetName = "AGYSpark-\(version)-arm64.zip"
             var zipURL: URL?
@@ -581,8 +578,10 @@ final class AppUpdaterService: ObservableObject {
                 let lower = name.lowercased()
                 guard lower.contains("agyspark") else { continue }
                 if lower.hasSuffix(".zip") {
+                    let cleanName = URL(fileURLWithPath: name).lastPathComponent
+                    guard !cleanName.isEmpty, cleanName != ".", cleanName != ".." else { continue }
                     zipURL = url
-                    zipAssetName = name
+                    zipAssetName = cleanName
                 } else if lower.hasSuffix(".zip.sha256") {
                     exactZipShaURL = url
                 } else if lower.hasSuffix(".sha256") {
@@ -598,13 +597,11 @@ final class AppUpdaterService: ObservableObject {
             }
 
             return .success(AppReleaseInfo(
-                tagName: tagName,
                 version: version,
                 htmlURL: htmlURL,
                 zipAssetName: zipAssetName,
                 zipDownloadURL: finalZipURL,
-                sha256DownloadURL: finalShaURL,
-                releaseNotes: notes
+                sha256DownloadURL: finalShaURL
             ))
         } catch {
             return .failure("网络异常：\(error.localizedDescription)")
@@ -616,7 +613,10 @@ final class AppUpdaterService: ObservableObject {
         var req = URLRequest(url: url)
         req.timeoutInterval = 10
         req.setValue("AGYSpark-Updater", forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw UpdaterError.checksumMismatch
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         let lines = text
             .components(separatedBy: .newlines)
@@ -625,7 +625,7 @@ final class AppUpdaterService: ObservableObject {
 
         let targetLine = lines.first(where: { $0.localizedCaseInsensitiveContains(matchingAssetName) })
             ?? lines.first(where: { $0.lowercased().contains(".zip") })
-            ?? lines.first
+            ?? (lines.count == 1 ? lines.first : nil)
             ?? ""
 
         let token = targetLine
@@ -704,12 +704,17 @@ final class AppUpdaterService: ObservableObject {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: root,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else { return nil }
 
         for case let url as URL in enumerator {
-            if url.lastPathComponent == "AGYSpark.app" {
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            if url.lastPathComponent == "AGYSpark.app", values?.isDirectory == true {
                 return url
             }
             if url.pathExtension == "app" {
@@ -775,9 +780,36 @@ private final class ProgressDownloadDelegate: NSObject, URLSessionDownloadDelega
 
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url, AppUpdaterService.isTrustedGitHubReleaseURL(url) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            lock.lock()
+            let shouldNotify = !didFinish
+            didFinish = true
+            lock.unlock()
+            if shouldNotify {
+                onFinish(nil, NSError(domain: "AGYSparkUpdater", code: http.statusCode, userInfo: [
+                    NSLocalizedDescriptionKey: "下载失败（HTTP \(http.statusCode)）"
+                ]))
+            }
+            return
+        }
+
         lock.lock()
         guard !didFinish else {
             lock.unlock()

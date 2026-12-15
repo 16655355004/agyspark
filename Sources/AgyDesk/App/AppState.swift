@@ -37,8 +37,7 @@ struct WorkspaceTab: Identifiable, Equatable {
 @MainActor
 final class AppState: ObservableObject {
     // MARK: - Environment & Multi-Engine Connection
-    @Published private(set) var agyBinaryPath: String?
-    @Published private(set) var agyVersion: String = ""
+    private(set) var agyBinaryPath: String?
     @Published private(set) var connectionState: EngineConnectionState = .checking
     @Published private(set) var tierName: String?
     @Published private(set) var isInstallingCli: Bool = false
@@ -54,8 +53,8 @@ final class AppState: ObservableObject {
     @Published var preferredAgyGeminiModelId: String = ""
     @Published var preferredAgyClaudeModelId: String = ""
     @Published var preferClaudeCLIForTrio: Bool = false
-    @Published private(set) var activeCodexThreadId: String?
-    @Published private(set) var activeClaudeSessionId: String?
+    private(set) var activeCodexThreadId: String?
+    private(set) var activeClaudeSessionId: String?
 
     static let codexModelChoices: [(value: String, name: String, desc: String)] = [
         ("default", "Codex 默认", "跟随 ~/.codex/config.toml 配置"),
@@ -140,7 +139,6 @@ final class AppState: ObservableObject {
 
     // MARK: - ACP Controls (Model / Thinking Depth / Mode / Sandbox)
     @Published private(set) var configOptions: [ACPConfigOption] = []
-    @Published private(set) var availableModels: [ACPModelEntry] = []
     @Published private(set) var availableCommands: [ACPAvailableCommand] = []
     @Published private(set) var contextUsage: ContextUsage?
     @Published private(set) var usageReport: AgyUsageReport?
@@ -171,7 +169,6 @@ final class AppState: ObservableObject {
             Task { await notchBridge.setEnabled(notchSyncEnabled) }
         }
     }
-    @Published private(set) var isNotchIslandDetected: Bool = false
 
     // MARK: - Private Services & Stream Coalescing
     private let acpClient = ACPClient()
@@ -181,18 +178,17 @@ final class AppState: ObservableObject {
 
     private var activeAssistantMessageID: UUID?
     private var activeTurnTask: Task<Void, Never>?
+    private var activeTurnGeneration: UInt64 = 0
     private var activeTurnStartedAt: TimeInterval = Date().timeIntervalSince1970
     private var wasCanceledByUser = false
+    private var countedFileToolIDs: Set<String> = []
 
     // Coalesce high-frequency streaming text/thought chunks (~20ms) for 120Hz fluidity
     private var bufferedMessageDelta: String = ""
     private var bufferedThoughtDelta: String = ""
     private var flushTask: Task<Void, Never>?
     private var pendingAutoAskPrompt: String?
-    private var pendingAutoAskShouldSend: Bool = false
     private var pendingOpenSessionId: String?
-    private var lastHandledURLString: String?
-    private var lastHandledURLDate: Date = .distantPast
     private var hasBootstrapped = false
 
     private let recentWorkspacesKey = "com.dwh.AgyDesk.recentWorkspaces"
@@ -412,6 +408,12 @@ final class AppState: ObservableObject {
             NSApp.appearance = nil
         }
         for win in NSApp.windows {
+            // Skip NSStatusBarWindow (menu bar icon host), popovers, menus, and floating panels
+            guard win.level == .normal,
+                  win.styleMask.contains(.titled),
+                  !(win is NSPanel) else {
+                continue
+            }
             win.backgroundColor = DeskTheme.windowBackgroundNSColor
         }
     }
@@ -516,9 +518,9 @@ final class AppState: ObservableObject {
             self?.shutdownSync()
         }
         updater.start()
+        Self.pruneOldPastedImages()
         Task {
             await notchBridge.setEnabled(notchSyncEnabled)
-            self.isNotchIslandDetected = await notchBridge.isNotchIslandDetected
 
             // Probe Codex & Claude Code CLIs + Git & workspace files in parallel
             Task { [weak self = self] in
@@ -533,20 +535,20 @@ final class AppState: ObservableObject {
     }
 
     func refreshExternalCLIs() async {
-        async let codexFound: ExternalCLIStatus = {
+        async let codexFound: ExternalCLIStatus = Task.detached(priority: .utility) {
             if let path = ExternalCLIDiscovery.locateBinary(named: "codex") {
                 let ver = await ExternalCLIDiscovery.checkVersion(binaryPath: path)
                 return ExternalCLIStatus(binaryPath: path, version: ver)
             }
             return ExternalCLIStatus()
-        }()
-        async let claudeFound: ExternalCLIStatus = {
+        }.value
+        async let claudeFound: ExternalCLIStatus = Task.detached(priority: .utility) {
             if let path = ExternalCLIDiscovery.locateBinary(named: "claude") {
                 let ver = await ExternalCLIDiscovery.checkVersion(binaryPath: path)
                 return ExternalCLIStatus(binaryPath: path, version: ver)
             }
             return ExternalCLIStatus()
-        }()
+        }.value
 
         let (cStatus, clStatus) = await (codexFound, claudeFound)
         self.codexStatus = cStatus
@@ -581,7 +583,10 @@ final class AppState: ObservableObject {
     private func connectAndInitialize(restoreSessionId: String?) async {
         connectionState = .checking
         liveStatusText = "正在检测运行环境…"
-        guard let agyPath = AgyCLIService.locateAgyCli() else {
+        let agyPath = await Task.detached(priority: .userInitiated) {
+            AgyCLIService.locateAgyCli()
+        }.value
+        guard let agyPath else {
             agyBinaryPath = nil
             liveStatusText = ""
             connectionState = .missingCli
@@ -591,12 +596,6 @@ final class AppState: ObservableObject {
         connectionState = .connecting
         liveStatusText = "正在启动 AGYSpark 引擎…"
 
-        Task { [weak self] in
-            if let ver = await AgyCLIService.checkVersion(agyPath: agyPath) {
-                self?.agyVersion = ver
-            }
-        }
-
         await acpClient.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleACPEvent(event)
@@ -605,11 +604,11 @@ final class AppState: ObservableObject {
 
         do {
             do {
-                _ = try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 6)
+                try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 6)
             } catch {
                 liveStatusText = "正在快速重连 AGYSpark 引擎…"
                 try? await Task.sleep(for: .milliseconds(180))
-                _ = try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 15)
+                try await acpClient.start(agyPath: agyPath, sandbox: sandboxEnabled, initTimeoutSeconds: 15)
             }
 
             Task { [weak self] in
@@ -634,13 +633,9 @@ final class AppState: ObservableObject {
                     try? await openExistingSession(sessionId: pendingSid, cwd: workingDirectory.path)
                 }
             } else if let pendingPrompt = pendingAutoAskPrompt {
-                let shouldSend = pendingAutoAskShouldSend
                 pendingAutoAskPrompt = nil
-                pendingAutoAskShouldSend = false
                 draftText = pendingPrompt
-                if shouldSend && !isStreaming {
-                    sendCurrentDraft()
-                }
+                liveStatusText = "已从外部链接填入提示词，按回车确认发送"
             }
         } catch {
             liveStatusText = ""
@@ -737,11 +732,12 @@ final class AppState: ObservableObject {
         activeCodexThreadId = nil
         activeClaudeSessionId = nil
         contextUsage = nil
-        pendingPermission = nil
+        cancelPendingPermissionIfNeeded()
 
         if chosenProvider == .agy && connectionState == .ready {
             Task {
-                try? await createFreshSession(cwd: workingDirectory.path)
+                // Keep the previous tab's ACP session alive so switching back doesn't hit a closed session
+                try? await createFreshSession(cwd: workingDirectory.path, closePrevious: false)
                 saveActiveTabSnapshot()
             }
         }
@@ -762,7 +758,7 @@ final class AppState: ObservableObject {
         activeCodexThreadId = target.codexThreadId
         activeClaudeSessionId = target.claudeSessionId
         contextUsage = target.contextUsage
-        pendingPermission = nil
+        cancelPendingPermissionIfNeeded()
 
         if target.workingDirectory != workingDirectory {
             selectWorkingDirectorySilently(target.workingDirectory)
@@ -772,14 +768,13 @@ final class AppState: ObservableObject {
         if let sid = target.agySessionId, !sid.isEmpty, sid != activeSessionId, connectionState == .ready {
             activeSessionId = sid
             Task {
-                // Keep ACP server aligned with the tab's session silently if messages are already cached
                 if target.messages.isEmpty {
                     try? await openExistingSession(sessionId: sid, cwd: target.workingDirectory.path)
                 }
             }
         } else if target.agySessionId == nil && target.provider == .agy && connectionState == .ready {
             Task {
-                try? await createFreshSession(cwd: target.workingDirectory.path)
+                try? await createFreshSession(cwd: target.workingDirectory.path, closePrevious: false)
                 saveActiveTabSnapshot()
             }
         }
@@ -788,13 +783,24 @@ final class AppState: ObservableObject {
     func closeTab(_ tabId: UUID) {
         guard tabs.count > 1, !isStreaming else { return }
         guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let removedTab = tabs[idx]
         let wasActive = (tabId == activeTabId)
         tabs.remove(at: idx)
+
+        // Close the removed tab's ACP session if no remaining tab references it
+        if let closedSid = removedTab.agySessionId,
+           !closedSid.isEmpty,
+           !tabs.contains(where: { $0.agySessionId == closedSid }) {
+            Task { await acpClient.closeSession(sessionId: closedSid) }
+        }
+
         if wasActive {
+            cancelPendingPermissionIfNeeded()
             let nextIdx = min(idx, tabs.count - 1)
             let nextTab = tabs[nextIdx]
             activeTabId = nextTab.id
             activeProvider = nextTab.provider
+            activeSessionId = nextTab.agySessionId
             messages = nextTab.messages
             draftText = nextTab.draftText
             attachments = nextTab.attachments
@@ -805,6 +811,12 @@ final class AppState: ObservableObject {
             if nextTab.workingDirectory != workingDirectory {
                 selectWorkingDirectorySilently(nextTab.workingDirectory)
                 Task { await refreshGitAndFiles() }
+            }
+            if nextTab.agySessionId == nil && nextTab.provider == .agy && connectionState == .ready {
+                Task {
+                    try? await createFreshSession(cwd: nextTab.workingDirectory.path, closePrevious: false)
+                    saveActiveTabSnapshot()
+                }
             }
         }
     }
@@ -845,7 +857,7 @@ final class AppState: ObservableObject {
         let (status, files) = await (statusTask, filesTask)
         self.gitStatus = status
         self.workspaceFiles = files
-        refreshVerifyAndRulesForCurrentWorkspace()
+        await refreshVerifyAndRulesForCurrentWorkspaceAsync()
 
         if showDiffInspector {
             let targetFile = selectedDiffFilePath.flatMap { path in
@@ -861,7 +873,6 @@ final class AppState: ObservableObject {
         showDiffInspector = true
         Task {
             await refreshGitAndFiles()
-            gitDiffText = await GitWorkspaceService.fetchUnifiedDiff(cwd: workingDirectory.path, filePath: selectedDiffFilePath)
         }
     }
 
@@ -906,14 +917,22 @@ final class AppState: ObservableObject {
     // MARK: - Auto-Verify Build Gate, Rules & Context Compaction
 
     func refreshVerifyAndRulesForCurrentWorkspace() {
-        let cwd = workingDirectory.path
-        let key = verifyCommandPrefix + cwd
-        if let saved = UserDefaults.standard.string(forKey: key) {
-            verifyCommand = saved
-        } else {
-            verifyCommand = WorkspaceVerifyService.detectDefaultCommand(cwd: cwd)
+        Task {
+            await refreshVerifyAndRulesForCurrentWorkspaceAsync()
         }
-        projectRuleFiles = WorkspaceVerifyService.scanRuleFiles(cwd: cwd)
+    }
+
+    func refreshVerifyAndRulesForCurrentWorkspaceAsync() async {
+        let cwd = workingDirectory.path
+        let savedCmd = UserDefaults.standard.string(forKey: verifyCommandPrefix + cwd)
+        let (detectedCmd, rules) = await Task.detached(priority: .utility) {
+            let cmd = savedCmd ?? WorkspaceVerifyService.detectDefaultCommand(cwd: cwd)
+            let scanned = WorkspaceVerifyService.scanRuleFiles(cwd: cwd)
+            return (cmd, scanned)
+        }.value
+        guard workingDirectory.path == cwd else { return }
+        verifyCommand = detectedCmd
+        projectRuleFiles = rules
     }
 
     func saveVerifyCommand(_ cmd: String) {
@@ -1143,17 +1162,19 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(recentWorkspaces.map(\.path), forKey: recentWorkspacesKey)
     }
 
-    private func createFreshSession(cwd: String) async throws {
+    private func createFreshSession(cwd: String, closePrevious: Bool = true) async throws {
         isSwitchingSession = true
         defer { isSwitchingSession = false }
 
         clearBufferedDeltas()
-        pendingPermission = nil
+        cancelPendingPermissionIfNeeded()
         messages = []
+        countedFileToolIDs.removeAll()
         contextUsage = nil
         liveStatusText = ""
 
-        if let prevId = activeSessionId {
+        if closePrevious, let prevId = activeSessionId,
+           !tabs.contains(where: { $0.id != activeTabId && $0.agySessionId == prevId }) {
             await acpClient.closeSession(sessionId: prevId)
         }
 
@@ -1166,12 +1187,14 @@ final class AppState: ObservableObject {
         defer { isSwitchingSession = false }
 
         clearBufferedDeltas()
-        pendingPermission = nil
+        cancelPendingPermissionIfNeeded()
         messages = []
+        countedFileToolIDs.removeAll()
         contextUsage = nil
         liveStatusText = "正在回放历史记录…"
 
-        if let prevId = activeSessionId, prevId != sessionId {
+        if let prevId = activeSessionId, prevId != sessionId,
+           !tabs.contains(where: { $0.id != activeTabId && $0.agySessionId == prevId }) {
             await acpClient.closeSession(sessionId: prevId)
         }
 
@@ -1191,9 +1214,6 @@ final class AppState: ObservableObject {
         activeSessionId = initRes.sessionId
         if !initRes.configOptions.isEmpty {
             configOptions = initRes.configOptions
-        }
-        if !initRes.availableModels.isEmpty {
-            availableModels = initRes.availableModels
         }
         if let tier = initRes.tierName, !tier.isEmpty {
             tierName = tier
@@ -1273,7 +1293,8 @@ final class AppState: ObservableObject {
         guard let sid = activeSessionId, connectionState == .ready else { return }
 
         wasCanceledByUser = false
-        pendingPermission = nil
+        activeTurnGeneration &+= 1
+        cancelPendingPermissionIfNeeded()
         activeTurnStartedAt = Date().timeIntervalSince1970
 
         let userMsg = ChatMessage(role: .user, text: text, attachments: attachments, timestamp: Date())
@@ -1325,7 +1346,8 @@ final class AppState: ObservableObject {
 
     private func startExternalSingleTurn(provider: AgentProvider, text: String, attachments: [ChatAttachment]) {
         wasCanceledByUser = false
-        pendingPermission = nil
+        activeTurnGeneration &+= 1
+        cancelPendingPermissionIfNeeded()
         activeTurnStartedAt = Date().timeIntervalSince1970
 
         let userMsg = ChatMessage(role: .user, text: text, attachments: attachments, timestamp: Date())
@@ -1404,7 +1426,8 @@ final class AppState: ObservableObject {
         }
 
         wasCanceledByUser = false
-        pendingPermission = nil
+        activeTurnGeneration &+= 1
+        cancelPendingPermissionIfNeeded()
         collabJustCompleted = false
         pendingInterjections = []
         activeCollabSpeaker = nil
@@ -2169,36 +2192,38 @@ final class AppState: ObservableObject {
                 }
             }
 
-            defer {
-                if let prevMode = previousMode, let modeOpt = modeOption, modeOpt.currentValue != prevMode {
-                    Task {
-                        if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modeOpt.id, value: prevMode),
-                           !updated.isEmpty {
-                            self.configOptions = updated
-                        }
+            let restoreConfigs: () async -> Void = {
+                if let prevMode = previousMode, let modeOpt = self.modeOption, modeOpt.currentValue != prevMode {
+                    if let updated = try? await self.acpClient.setConfigOption(sessionId: sid, configId: modeOpt.id, value: prevMode),
+                       !updated.isEmpty {
+                        self.configOptions = updated
                     }
                 }
-                if let prevModel = previousModel, let modelOpt = modelOption, modelOpt.currentValue != prevModel {
-                    Task {
-                        if let updated = try? await acpClient.setConfigOption(sessionId: sid, configId: modelOpt.id, value: prevModel),
-                           !updated.isEmpty {
-                            self.configOptions = updated
-                        }
+                if let prevModel = previousModel, let modelOpt = self.modelOption, modelOpt.currentValue != prevModel {
+                    if let updated = try? await self.acpClient.setConfigOption(sessionId: sid, configId: modelOpt.id, value: prevModel),
+                       !updated.isEmpty {
+                        self.configOptions = updated
                     }
                 }
             }
 
-            let res = try await acpClient.sendPrompt(sessionId: sid, text: effectivePrompt, attachments: attachments)
-            flushBufferedDeltasNow()
-            var captured = ""
-            if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
-                messages[idx].isStreaming = false
-                messages[idx].isThinkingActive = false
-                messages[idx].usage = res.usage
-                captured = messages[idx].text
+            do {
+                let res = try await acpClient.sendPrompt(sessionId: sid, text: effectivePrompt, attachments: attachments)
+                flushBufferedDeltasNow()
+                var captured = ""
+                if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
+                    messages[idx].isStreaming = false
+                    messages[idx].isThinkingActive = false
+                    messages[idx].usage = res.usage
+                    captured = messages[idx].text
+                }
+                activeAssistantMessageID = nil
+                await restoreConfigs()
+                return captured
+            } catch {
+                await restoreConfigs()
+                throw error
             }
-            activeAssistantMessageID = nil
-            return captured
 
         case .codex, .claudeCode:
             let extRes = try await executeExternalEngine(
@@ -2420,10 +2445,19 @@ final class AppState: ObservableObject {
         return rawPrompt.replacingOccurrences(of: "@git-diff", with: block)
     }
 
+    private func cancelPendingPermissionIfNeeded() {
+        guard let req = pendingPermission else { return }
+        pendingPermission = nil
+        Task {
+            await acpClient.cancelPermission(requestID: req.requestID)
+        }
+    }
+
     func stopGeneration() {
         guard isStreaming else { return }
         wasCanceledByUser = true
-        pendingPermission = nil
+        let cancelingGen = activeTurnGeneration
+        cancelPendingPermissionIfNeeded()
         liveStatusText = "正在停止…"
 
         if let sid = activeSessionId {
@@ -2434,7 +2468,10 @@ final class AppState: ObservableObject {
 
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
-            guard let self, self.isStreaming, self.wasCanceledByUser else { return }
+            guard let self,
+                  self.activeTurnGeneration == cancelingGen,
+                  self.isStreaming,
+                  self.wasCanceledByUser else { return }
             self.activeTurnTask?.cancel()
             self.finalizeCanceledTurn()
         }
@@ -2487,19 +2524,46 @@ final class AppState: ObservableObject {
     }
 
     func attachPastedImage(_ image: NSImage) {
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else {
-            return
+        guard let tiff = image.tiffRepresentation else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let rep = NSBitmapImageRep(data: tiff),
+                  let png = rep.representation(using: .png, properties: [:]) else {
+                return
+            }
+            guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                return
+            }
+            let cacheDir = caches.appendingPathComponent("AGYSpark/PastedImages", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            let token = String(UUID().uuidString.prefix(8))
+            let fileURL = cacheDir.appendingPathComponent("clipboard-\(Int(Date().timeIntervalSince1970))-\(token).png")
+            do {
+                try png.write(to: fileURL)
+                await MainActor.run {
+                    self?.addAttachments(urls: [fileURL])
+                }
+            } catch {}
         }
-        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("AGYSpark/PastedImages", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let fileURL = cacheDir.appendingPathComponent("clipboard-\(Int(Date().timeIntervalSince1970)).png")
-        do {
-            try png.write(to: fileURL)
-            addAttachments(urls: [fileURL])
-        } catch {}
+    }
+
+    private static func pruneOldPastedImages() {
+        DispatchQueue.global(qos: .background).async {
+            let fm = FileManager.default
+            guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            let dir = caches.appendingPathComponent("AGYSpark/PastedImages", isDirectory: true)
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+            for file in files {
+                if let mod = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                   mod < cutoff {
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
     }
 
     // MARK: - Slash Command Actions
@@ -2568,14 +2632,6 @@ final class AppState: ObservableObject {
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "agyspark" || scheme == "agydesk" else { return }
 
-        let now = Date()
-        if lastHandledURLString == url.absoluteString,
-           now.timeIntervalSince(lastHandledURLDate) < 0.5 {
-            return
-        }
-        lastHandledURLString = url.absoluteString
-        lastHandledURLDate = now
-
         NSApp.activate(ignoringOtherApps: true)
         if let window = NSApp.windows.first(where: { $0.canBecomeKey }) {
             window.makeKeyAndOrderFront(nil)
@@ -2588,20 +2644,18 @@ final class AppState: ObservableObject {
         }
 
         let host = url.host?.lowercased() ?? ""
-        var didChangeWorkspace = false
         if let cwd = query("cwd"), !cwd.isEmpty {
             let dirURL = URL(fileURLWithPath: cwd).standardizedFileURL
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: dirURL.path, isDirectory: &isDir), isDir.boolValue {
                 if dirURL != workingDirectory.standardizedFileURL {
-                    didChangeWorkspace = true
                     selectWorkingDirectory(dirURL)
                 }
             }
         }
 
         if host == "open", let sid = query("session"), !sid.isEmpty {
-            if connectionState == .ready && !didChangeWorkspace {
+            if connectionState == .ready {
                 if let existing = sessions.first(where: { $0.sessionId == sid }) {
                     selectSession(existing)
                 } else {
@@ -2611,23 +2665,19 @@ final class AppState: ObservableObject {
                 pendingOpenSessionId = sid
             }
         } else if host == "new" {
-            if connectionState == .ready && !didChangeWorkspace {
+            if connectionState == .ready {
                 startNewConversation()
             }
         } else if host == "config" {
             applyIncomingConfigParams(model: query("model"), effort: query("effort"), mode: query("mode"))
         } else if host == "ask", let prompt = query("text"), !prompt.isEmpty {
             applyIncomingConfigParams(model: query("model"), effort: query("effort"), mode: query("mode"))
-            let sendFlag = query("send")?.lowercased()
-            let shouldSend = (sendFlag == "1" || sendFlag == "true" || sendFlag == "yes")
-            if isComposerReady && !didChangeWorkspace {
+            // Security: never auto-execute untrusted external URL prompts without explicit user confirmation
+            if isComposerReady {
                 draftText = prompt
-                if shouldSend && !isStreaming {
-                    sendCurrentDraft()
-                }
+                liveStatusText = "已从外部链接填入提示词，按回车确认发送"
             } else {
                 pendingAutoAskPrompt = prompt
-                pendingAutoAskShouldSend = shouldSend
             }
         }
     }
@@ -2653,7 +2703,7 @@ final class AppState: ObservableObject {
     // MARK: - Read-Only Usage Check (0 tokens)
 
     func refreshUsageInBackground() {
-        guard let agyPath = agyBinaryPath else { return }
+        guard !isRefreshingUsage, let agyPath = agyBinaryPath else { return }
         isRefreshingUsage = true
         Task {
             defer { self.isRefreshingUsage = false }
@@ -2804,7 +2854,8 @@ final class AppState: ObservableObject {
             bufferedMessageDelta = ""
             liveStatusText = collabPhaseLabel.isEmpty ? "正在生成回复…" : "\(collabPhaseLabel) · 输出中…"
 
-            let snippet = messages[idx].text
+            let rawTail = String(messages[idx].text.suffix(200))
+            let snippet = rawTail
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !snippet.isEmpty {
@@ -2883,9 +2934,11 @@ final class AppState: ObservableObject {
 
         let latestTool = messages[targetIndex].toolCalls.first(where: { $0.id == item.id }) ?? item
         if latestTool.isMutatingFile && !latestTool.filePaths.isEmpty {
+            let toolCountKey = "\(messages[targetIndex].id.uuidString):\(latestTool.id)"
+            let isNewMutation = countedFileToolIDs.insert(toolCountKey).inserted
             for path in latestTool.filePaths {
                 if let fileIdx = messages[targetIndex].changedFiles.firstIndex(where: { $0.path == path }) {
-                    if latestTool.status == .completed {
+                    if isNewMutation {
                         messages[targetIndex].changedFiles[fileIdx].editCount += 1
                     }
                 } else {
@@ -3077,9 +3130,13 @@ final class AppState: ObservableObject {
         }
     }
 
-    private static func shortTimeString(_ date: Date) -> String {
+    private static let shortTimeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"
-        return fmt.string(from: date)
+        return fmt
+    }()
+
+    private static func shortTimeString(_ date: Date) -> String {
+        shortTimeFormatter.string(from: date)
     }
 }

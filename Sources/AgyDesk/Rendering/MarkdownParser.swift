@@ -5,7 +5,7 @@ import SwiftUI
 enum MarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(text: String)
-    case code(language: String, code: String, isClosed: Bool)
+    case code(language: String, code: String)
     case quote(text: String)
     case list(ordered: Bool, items: [String])
     case table(headers: [String], rows: [[String]])
@@ -16,15 +16,16 @@ enum MarkdownBlock: Equatable, Sendable {
 /// Safe for streaming partial tokens (e.g. unclosed fenced code blocks) and cached via `RenderCache`.
 enum MarkdownParser {
     static func parse(_ source: String, cacheable: Bool) -> [MarkdownBlock] {
+        guard cacheable else {
+            return parseUncached(source)
+        }
         let key = cacheKey(for: source)
-        if cacheable, let cached = RenderCache.shared.cachedBlocks(for: key) {
+        if let cached = RenderCache.shared.cachedBlocks(for: key) {
             return cached
         }
 
         let blocks = parseUncached(source)
-        if cacheable {
-            RenderCache.shared.storeBlocks(blocks, for: key, cost: source.utf8.count)
-        }
+        RenderCache.shared.storeBlocks(blocks, for: key, cost: source.utf8.count)
         return blocks
     }
 
@@ -57,18 +58,16 @@ enum MarkdownParser {
                 let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 var codeLines: [String] = []
                 i += 1
-                var closed = false
                 while i < count {
                     let candidate = lines[i].trimmingCharacters(in: .whitespaces)
                     if candidate.hasPrefix("```") {
-                        closed = true
                         i += 1
                         break
                     }
                     codeLines.append(lines[i])
                     i += 1
                 }
-                blocks.append(.code(language: lang, code: codeLines.joined(separator: "\n"), isClosed: closed))
+                blocks.append(.code(language: lang, code: codeLines.joined(separator: "\n")))
                 continue
             }
 
@@ -212,30 +211,42 @@ enum MarkdownParser {
         return trimmed.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
-    static func inlineAttributed(_ text: String) -> AttributedString {
+    static func inlineAttributed(_ text: String, cacheable: Bool = true) -> AttributedString {
+        let key = cacheable ? cacheKey(for: text) : ""
+        if cacheable, let cached = RenderCache.shared.cachedInline(for: key) {
+            return cached
+        }
+
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
+        let result: AttributedString
         if var parsed = try? AttributedString(markdown: text, options: options) {
             for run in parsed.runs {
                 if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                     parsed[run.range].font = .system(size: 12.6, weight: .regular, design: .monospaced)
-                    parsed[run.range].foregroundColor = Color(red: 0.86, green: 0.90, blue: 0.97)
-                    parsed[run.range].backgroundColor = Color.white.opacity(0.08)
+                    parsed[run.range].foregroundColor = DeskTheme.textPrimary
+                    parsed[run.range].backgroundColor = DeskTheme.pillFill
                 }
                 if run.link != nil {
                     parsed[run.range].foregroundColor = DeskTheme.blue
                 }
             }
-            return parsed
+            result = parsed
+        } else {
+            result = AttributedString(text)
         }
-        return AttributedString(text)
+
+        if cacheable {
+            RenderCache.shared.storeInline(result, for: key, cost: text.utf8.count)
+        }
+        return result
     }
 }
 
-// MARK: - Lightweight Native Syntax Highlighter
+// MARK: - Lightweight Adaptive Native Syntax Highlighter
 
 enum SyntaxHighlighter {
     private static let stringRegex = try! NSRegularExpression(pattern: #""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"#)
@@ -243,44 +254,71 @@ enum SyntaxHighlighter {
     private static let numberRegex = try! NSRegularExpression(pattern: #"\b\d+(?:\.\d+)?\b"#)
     private static let typeRegex = try! NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
     private static let keywordRegex = try! NSRegularExpression(
-        pattern: #"\b(?:func|let|var|struct|class|enum|actor|protocol|extension|import|return|if|else|guard|switch|case|default|for|while|in|try|catch|throw|throws|async|await|public|private|internal|static|final|override|init|deinit|self|Self|nil|true|false|def|from|as|with|yield|lambda|None|True|False|const|function|export|interface|type|new|this|null|undefined|fn|pub|mut|impl|match|use|mod|package|go|defer|chan|select|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|JOIN|ORDER|BY|GROUP|LIMIT|echo|export|fi|then|elif|done|esac)\b"#
+        pattern: #"\b(?:func|let|var|struct|class|enum|actor|protocol|extension|import|return|if|else|guard|switch|case|default|for|while|in|try|catch|throw|throws|async|await|public|private|internal|static|final|override|init|deinit|self|Self|nil|true|false|def|from|as|with|yield|lambda|None|True|False|const|function|export|interface|type|new|this|null|undefined|fn|pub|mut|impl|match|use|mod|package|go|defer|chan|select|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|JOIN|ORDER|BY|GROUP|LIMIT|echo|fi|then|elif|done|esac)\b"#
     )
 
-    static func highlight(code: String, language: String) -> AttributedString {
-        let cacheKey = "\(language.lowercased())|\(code.utf8.count)|\(code.hashValue)"
-        if let cached = RenderCache.shared.cachedCode(for: cacheKey) {
+    static func highlight(code: String, language: String, isDark: Bool, cacheable: Bool = true) -> AttributedString {
+        let cacheKey = cacheable ? "\(isDark ? "d" : "l")|\(language.lowercased())|\(code.utf8.count)|\(code.hashValue)" : ""
+        if cacheable, let cached = RenderCache.shared.cachedCode(for: cacheKey) {
             return cached
         }
 
         // Guard against enormous generated blobs so highlighting stays sub-millisecond
         if code.utf8.count > 24_000 {
             var plain = AttributedString(code)
-            plain.foregroundColor = Color.white.opacity(0.88)
+            plain.foregroundColor = DeskTheme.textPrimary
             return plain
         }
 
+        let baseColor = isDark
+            ? NSColor(calibratedWhite: 0.90, alpha: 1.0)
+            : NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.20, alpha: 1.0)
+        let typeColor = isDark
+            ? NSColor(calibratedRed: 0.45, green: 0.82, blue: 0.98, alpha: 1.0)
+            : NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.64, alpha: 1.0)
+        let keywordColor = isDark
+            ? NSColor(calibratedRed: 0.78, green: 0.56, blue: 1.00, alpha: 1.0)
+            : NSColor(calibratedRed: 0.56, green: 0.14, blue: 0.68, alpha: 1.0)
+        let numberColor = isDark
+            ? NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.40, alpha: 1.0)
+            : NSColor(calibratedRed: 0.76, green: 0.34, blue: 0.04, alpha: 1.0)
+        let stringColor = isDark
+            ? NSColor(calibratedRed: 0.54, green: 0.88, blue: 0.62, alpha: 1.0)
+            : NSColor(calibratedRed: 0.11, green: 0.52, blue: 0.24, alpha: 1.0)
+        let commentColor = isDark
+            ? NSColor(calibratedWhite: 0.52, alpha: 1.0)
+            : NSColor(calibratedWhite: 0.44, alpha: 1.0)
+
         let nsMutable = NSMutableAttributedString(
             string: code,
-            attributes: [
-                .foregroundColor: NSColor(calibratedWhite: 0.90, alpha: 1.0)
-            ]
+            attributes: [.foregroundColor: baseColor]
         )
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
-
-        let typeColor = NSColor(calibratedRed: 0.45, green: 0.82, blue: 0.98, alpha: 1.0)
-        let keywordColor = NSColor(calibratedRed: 0.78, green: 0.56, blue: 1.00, alpha: 1.0)
-        let numberColor = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.40, alpha: 1.0)
-        let stringColor = NSColor(calibratedRed: 0.54, green: 0.88, blue: 0.62, alpha: 1.0)
-        let commentColor = NSColor(calibratedWhite: 0.52, alpha: 1.0)
 
         apply(typeRegex, color: typeColor, to: nsMutable, in: fullRange)
         apply(keywordRegex, color: keywordColor, to: nsMutable, in: fullRange)
         apply(numberRegex, color: numberColor, to: nsMutable, in: fullRange)
-        apply(stringRegex, color: stringColor, to: nsMutable, in: fullRange)
-        apply(lineCommentRegex, color: commentColor, to: nsMutable, in: fullRange)
+
+        var stringRanges: [NSRange] = []
+        stringRegex.enumerateMatches(in: code, options: [], range: fullRange) { match, _, _ in
+            guard let r = match?.range, r.length > 0 else { return }
+            stringRanges.append(r)
+            nsMutable.addAttribute(.foregroundColor, value: stringColor, range: r)
+        }
+
+        // Skip comment matches that start inside a string literal (e.g. "https://..." or "#FF6B1A")
+        lineCommentRegex.enumerateMatches(in: code, options: [], range: fullRange) { match, _, _ in
+            guard let r = match?.range, r.length > 0 else { return }
+            let insideString = stringRanges.contains { NSLocationInRange(r.location, $0) }
+            if !insideString {
+                nsMutable.addAttribute(.foregroundColor, value: commentColor, range: r)
+            }
+        }
 
         let result = (try? AttributedString(nsMutable, including: \.appKit)) ?? AttributedString(code)
-        RenderCache.shared.storeCode(result, for: cacheKey, cost: code.utf8.count * 2)
+        if cacheable {
+            RenderCache.shared.storeCode(result, for: cacheKey, cost: code.utf8.count * 2)
+        }
         return result
     }
 

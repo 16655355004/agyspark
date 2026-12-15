@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="AGYSpark"
-APP_VERSION="0.3.0"
+APP_VERSION="0.4.2"
 if [[ -f "${PROJECT_DIR}/VERSION" ]]; then
     APP_VERSION="$(tr -d '[:space:]' < "${PROJECT_DIR}/VERSION")"
 fi
@@ -45,7 +45,7 @@ if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
-for logo in logo-gemini.png logo-claude.png logo-codex.png; do
+for logo in logo-gemini.png logo-claude.png; do
     if [[ -f "${PROJECT_DIR}/Assets/${logo}" ]]; then
         cp "${PROJECT_DIR}/Assets/${logo}" "${RESOURCES_DIR}/${logo}"
     fi
@@ -75,7 +75,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -128,25 +128,28 @@ resolve_signing_identity() {
 SIGN_IDENTITY="$(resolve_signing_identity)"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
     echo "Warning: No code-signing certificate found; falling back to ad-hoc signing."
-    codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+    codesign --force --deep --sign - "${APP_BUNDLE}"
 else
     echo "Signing ${APP_BUNDLE} with stable certificate (${SIGN_IDENTITY})..."
     if ! codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"; then
         echo "Warning: Stable certificate signing failed; falling back to ad-hoc signing." >&2
-        codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+        codesign --force --deep --sign - "${APP_BUNDLE}"
     fi
 fi
 
 codesign -dr - "${APP_BUNDLE}" 2>&1 | sed 's/^/  [codesign] /' || true
 touch "${APP_BUNDLE}"
 
-# Automatically sync to /Applications/AGYSpark.app so Spotlight / Dock / Finder always launch the latest build
+# Automatically sync to /Applications/AGYSpark.app atomically so Spotlight / Dock / Finder always launch the latest build
 INSTALL_TARGET="/Applications/${APP_NAME}.app"
 if [[ "${AGYDESK_SKIP_APPLICATIONS_SYNC:-0}" != "1" && "${APP_BUNDLE}" != "${INSTALL_TARGET}" ]]; then
     if [[ -w "/Applications" ]]; then
         echo "Syncing ${APP_BUNDLE} -> ${INSTALL_TARGET}..."
+        STAGE_TARGET="/Applications/.${APP_NAME}.app.staging.$$"
+        rm -rf "${STAGE_TARGET}"
+        cp -R "${APP_BUNDLE}" "${STAGE_TARGET}"
         rm -rf "${INSTALL_TARGET}"
-        cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
+        mv "${STAGE_TARGET}" "${INSTALL_TARGET}"
         touch "${INSTALL_TARGET}"
     else
         echo "Note: /Applications is not writable; skipping automatic sync."

@@ -117,9 +117,16 @@ struct CollabHuddleStageView: View {
                             proxy.scrollTo("huddle-bottom", anchor: .bottom)
                         }
                     }
-                    .onChange(of: state.messages.last?.text.count) { _, _ in
+                    .onChange(of: state.messages.last?.text.utf8.count) { _, _ in
                         if state.isStreaming {
                             proxy.scrollTo("huddle-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: state.pendingPermission?.requestID) { _, newValue in
+                        if newValue != nil {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("huddle-permission", anchor: .bottom)
+                            }
                         }
                     }
                 }
@@ -579,10 +586,10 @@ private struct BlobModelConfigPopover: View {
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 10.2, weight: sel ? .semibold : .regular))
-                            .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                            .foregroundStyle(sel ? DeskTheme.accentButtonForeground : DeskTheme.textSecondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(sel ? AIBrand.claude.accentColor : Color.white.opacity(0.05)))
+                            .background(RoundedRectangle(cornerRadius: 6).fill(sel ? AIBrand.claude.accentColor : DeskTheme.pillFill))
                         }
                     }
                 }
@@ -697,6 +704,7 @@ private struct HuddleEpisodeCard: View {
             if !episode.discussionSteps.isEmpty || isLatestActive {
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
+                        guard !isLatestActive else { return }
                         withAnimation(.easeInOut(duration: 0.18)) {
                             showInternalDiscussion.toggle()
                         }
@@ -721,12 +729,14 @@ private struct HuddleEpisodeCard: View {
 
                             Spacer()
 
-                            Text(showInternalDiscussion || isLatestActive ? "收起" : "查看讨论过程")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(DeskTheme.textTertiary)
-                            Image(systemName: (showInternalDiscussion || isLatestActive) ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(DeskTheme.textTertiary)
+                            if !isLatestActive {
+                                Text(showInternalDiscussion ? "收起" : "查看讨论过程")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(DeskTheme.textTertiary)
+                                Image(systemName: showInternalDiscussion ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(DeskTheme.textTertiary)
+                            }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8.5)
@@ -823,11 +833,12 @@ private struct HuddleEpisodeCard: View {
 
                 Spacer()
 
-                if !episode.allChangedFiles.isEmpty {
+                let changedFiles = episode.allChangedFiles
+                if !changedFiles.isEmpty {
                     Button {
                         onOpenDiff(nil)
                     } label: {
-                        Label("Diff (\(episode.allChangedFiles.count))", systemImage: "arrow.triangle.branch")
+                        Label("Diff (\(changedFiles.count))", systemImage: "arrow.triangle.branch")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(DeskTheme.blue)
                             .padding(.horizontal, 7.5)
@@ -845,7 +856,7 @@ private struct HuddleEpisodeCard: View {
                         .foregroundStyle(DeskTheme.textSecondary)
                         .padding(.horizontal, 7.5)
                         .padding(.vertical, 3.5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.pillFill))
                 }
                 .buttonStyle(.plain)
                 .help("将最终交付结果导出为 Markdown 文件")
@@ -865,7 +876,7 @@ private struct HuddleEpisodeCard: View {
                         .foregroundStyle(copiedResult ? DeskTheme.green : DeskTheme.textSecondary)
                         .padding(.horizontal, 7.5)
                         .padding(.vertical, 3.5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.pillFill))
                 }
                 .buttonStyle(.plain)
             }
@@ -875,20 +886,21 @@ private struct HuddleEpisodeCard: View {
             // Crisp Final Markdown Body
             MarkdownContentView(
                 text: cleanedBody,
-                isStreaming: false,
-                accentColor: DeskTheme.green
+                isStreaming: false
             )
+            .equatable()
 
             // Consolidated Changed Files Strip (if any edits happened during the huddle)
-            if !episode.allChangedFiles.isEmpty {
+            let changedFilesList = episode.allChangedFiles
+            if !changedFilesList.isEmpty {
                 Rectangle().fill(DeskTheme.hairline).frame(height: 0.6)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("本轮协同修改的文件 (\(episode.allChangedFiles.count))")
+                    Text("本轮协同修改的文件 (\(changedFilesList.count))")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DeskTheme.textSecondary)
 
                     WrapFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                        ForEach(episode.allChangedFiles) { file in
+                        ForEach(changedFilesList) { file in
                             Button {
                                 NSWorkspace.shared.open(file.url)
                             } label: {
@@ -904,7 +916,7 @@ private struct HuddleEpisodeCard: View {
                                 .padding(.vertical, 4)
                                 .background(
                                     RoundedRectangle(cornerRadius: 6)
-                                        .fill(Color.white.opacity(0.05))
+                                        .fill(DeskTheme.pillFill)
                                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeskTheme.hairline, lineWidth: 0.6))
                                 )
                             }
@@ -1022,9 +1034,9 @@ private struct HuddleInternalStepRow: View {
                     if !step.text.isEmpty {
                         MarkdownContentView(
                             text: step.text,
-                            isStreaming: step.isStreaming,
-                            accentColor: msgBrand.accentColor
+                            isStreaming: step.isStreaming
                         )
+                        .equatable()
                         .padding(.top, 2)
                     }
                 }
@@ -1075,12 +1087,12 @@ private struct HuddlePermissionInlineCard: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(opt.isAllow ? Color.black.opacity(0.9) : DeskTheme.textPrimary)
+                    .foregroundStyle(opt.isAllow ? DeskTheme.invertedText : DeskTheme.textPrimary)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(opt.isAllow ? DeskTheme.textPrimary : Color.white.opacity(0.08))
+                            .fill(opt.isAllow ? DeskTheme.textPrimary : DeskTheme.pillFill)
                     )
                 }
             }

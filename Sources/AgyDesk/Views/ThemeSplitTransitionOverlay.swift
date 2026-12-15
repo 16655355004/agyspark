@@ -1,25 +1,34 @@
 import AppKit
 import QuartzCore
 
-/// Cinematic 120Hz GPU-composited diagonal split transition for Day/Night theme switching:
-/// 1. A luminous comet-tipped beam traces gracefully from Bottom-Left -> Top-Right (0.38s).
-/// 2. At the center diagonal, a delicate Sun / Moon emblem + subtle stardust particles bloom
-///    as two feathered glowing curtains glide smoothly outward toward Top-Left & Bottom-Right (0.82s),
-///    unveiling the live new theme underneath with zero flicker.
+/// Ultra-silky ~0.72s 120Hz GPU-composited diagonal split transition for Day/Night switching:
+/// - 40ms static cover gate lets SwiftUI/AppKit finish theme relayout off-screen (zero frame drops).
+/// - Phase 1 (0.24s): Crisp monochrome light beam glides Bottom-Left -> Top-Right with a tiny comet spark.
+/// - Phase 2 (0.52s): Dual masked curtains glide symmetrically outward toward Top-Left & Bottom-Right
+///   (`cubic-bezier(0.65, 0, 0.35, 1)`), accented only by a subtle colorless feathered light edge
+///   and delicate twinkling micro-stardust particles (no center circle/logo, no color tint).
 @MainActor
 enum ThemeSplitTransitionAnimator {
     private static weak var activeOverlay: ThemeSplitOverlayNSView?
+    private static var transitionToken: UInt64 = 0
 
     static func performTransition(
         targetIsDark: Bool,
         applyThemeChange: @escaping @MainActor () -> Void
     ) {
+        transitionToken &+= 1
+        let currentToken = transitionToken
+
         if let existing = activeOverlay {
             existing.removeFromSuperview()
             activeOverlay = nil
         }
 
-        guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeKey }),
+        let mainWin = NSApp.windows.first(where: {
+            $0.isVisible && $0.canBecomeKey && !($0 is NSPanel) && $0.frame.width > 300
+        }) ?? NSApp.keyWindow
+
+        guard let window = mainWin,
               let contentView = window.contentView,
               contentView.bounds.width > 40,
               contentView.bounds.height > 40,
@@ -38,14 +47,22 @@ enum ThemeSplitTransitionAnimator {
         contentView.addSubview(overlay, positioned: .above, relativeTo: nil)
         activeOverlay = overlay
 
-        // Switch real underlying window while 100% hidden behind the old-theme snapshot halves
+        // Apply underlying theme while 100% hidden behind the frozen old-theme snapshot
         applyThemeChange()
+        contentView.layoutSubtreeIfNeeded()
 
-        overlay.startAnimation {
-            if activeOverlay === overlay {
-                activeOverlay = nil
+        // 40ms settle gate so SwiftUI finishes redrawing before Core Animation runs at locked 120Hz
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            guard transitionToken == currentToken, activeOverlay === overlay, overlay.window != nil else {
+                overlay.removeFromSuperview()
+                return
             }
-            overlay.removeFromSuperview()
+            overlay.startAnimation {
+                if activeOverlay === overlay {
+                    activeOverlay = nil
+                }
+                overlay.removeFromSuperview()
+            }
         }
     }
 
@@ -69,8 +86,12 @@ private final class ThemeSplitOverlayNSView: NSView {
         self.backingScale = scale
         self.targetIsDark = targetIsDark
         super.init(frame: frame)
+        let backing = CALayer()
+        backing.frame = NSRect(origin: .zero, size: frame.size)
+        self.layer = backing
         self.wantsLayer = true
         self.layerContentsRedrawPolicy = .never
+        installStaticCover()
     }
 
     @available(*, unavailable)
@@ -80,6 +101,17 @@ private final class ThemeSplitOverlayNSView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    private func installStaticCover() {
+        guard let rootLayer = self.layer else { return }
+        rootLayer.masksToBounds = true
+        let cover = CALayer()
+        cover.frame = bounds
+        cover.contents = oldSnapshot
+        cover.contentsScale = backingScale
+        cover.contentsGravity = .resize
+        rootLayer.addSublayer(cover)
     }
 
     func startAnimation(completion: @escaping @MainActor () -> Void) {
@@ -99,20 +131,23 @@ private final class ThemeSplitOverlayNSView: NSView {
         let nx = -h / diagLength   // Unit normal -> Top-Left (-x, +y)
         let ny =  w / diagLength
 
-        let maskW = diagLength + 140
-        let maskH = maxPerpDist + 140
+        let maskW = diagLength + 160
+        let maskH = maxPerpDist + 160
         let travelDist = maxPerpDist + 36
 
-        // Warm golden sunrise palette (Day) vs cool starlight twilight palette (Night)
-        let beamCoreColor: CGColor = targetIsDark
-            ? NSColor(red: 0.80, green: 0.90, blue: 1.00, alpha: 0.96).cgColor
-            : NSColor(red: 1.00, green: 0.96, blue: 0.82, alpha: 0.98).cgColor
-        let beamGlowColor: CGColor = targetIsDark
-            ? NSColor(red: 0.42, green: 0.66, blue: 1.00, alpha: 0.92).cgColor
-            : NSColor(red: 1.00, green: 0.74, blue: 0.26, alpha: 0.92).cgColor
-        let shimmerWashColor: CGColor = targetIsDark
-            ? NSColor(red: 0.42, green: 0.66, blue: 1.00, alpha: 0.22).cgColor
-            : NSColor(red: 1.00, green: 0.78, blue: 0.34, alpha: 0.24).cgColor
+        // Pure neutral monochrome light (zero color cast — sleek white/silver shimmer)
+        let coreColor: CGColor = targetIsDark
+            ? NSColor(white: 1.0, alpha: 0.78).cgColor
+            : NSColor(white: 1.0, alpha: 0.86).cgColor
+        let softGlowColor: CGColor = targetIsDark
+            ? NSColor(white: 1.0, alpha: 0.30).cgColor
+            : NSColor(white: 0.88, alpha: 0.36).cgColor
+        let washMidColor: CGColor = targetIsDark
+            ? NSColor(white: 1.0, alpha: 0.08).cgColor
+            : NSColor(white: 1.0, alpha: 0.14).cgColor
+        let washEdgeColor: CGColor = targetIsDark
+            ? NSColor(white: 1.0, alpha: 0.22).cgColor
+            : NSColor(white: 1.0, alpha: 0.30).cgColor
         let clearColor = NSColor.clear.cgColor
 
         // 1. Upper-Left Old-Theme Snapshot Half
@@ -149,7 +184,7 @@ private final class ThemeSplitOverlayNSView: NSView {
         lowerSnapshot.mask = lowerMask
         rootLayer.addSublayer(lowerSnapshot)
 
-        // 3. Phase 1 Diagonal Beam (Bottom-Left -> Top-Right) + Comet Spark Head
+        // 3. Phase 1: Crisp Colorless Diagonal Light Beam (Bottom-Left -> Top-Right)
         let diagPath = CGMutablePath()
         diagPath.move(to: CGPoint(x: 0, y: 0))
         diagPath.addLine(to: CGPoint(x: w, y: h))
@@ -157,34 +192,35 @@ private final class ThemeSplitOverlayNSView: NSView {
         let beamLayer = CAShapeLayer()
         beamLayer.frame = bounds
         beamLayer.path = diagPath
-        beamLayer.strokeColor = beamCoreColor
+        beamLayer.strokeColor = coreColor
         beamLayer.fillColor = nil
-        beamLayer.lineWidth = 2.0
+        beamLayer.lineWidth = 1.2
         beamLayer.lineCap = .round
-        beamLayer.shadowColor = beamGlowColor
-        beamLayer.shadowRadius = 11
-        beamLayer.shadowOpacity = 0.95
+        beamLayer.shadowColor = softGlowColor
+        beamLayer.shadowRadius = 7
+        beamLayer.shadowOpacity = 0.85
         beamLayer.shadowOffset = .zero
         beamLayer.strokeStart = 0
         beamLayer.strokeEnd = 0
         rootLayer.addSublayer(beamLayer)
 
-        let cometHead = CALayer()
-        cometHead.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
-        cometHead.cornerRadius = 6
-        cometHead.backgroundColor = beamCoreColor
-        cometHead.shadowColor = beamGlowColor
-        cometHead.shadowRadius = 14
-        cometHead.shadowOpacity = 1.0
-        cometHead.shadowOffset = .zero
-        cometHead.position = CGPoint(x: 0, y: 0)
-        cometHead.opacity = 0
-        rootLayer.addSublayer(cometHead)
+        // Subtle neutral spark riding the beam tip
+        let cometHalo = CAGradientLayer()
+        cometHalo.type = .radial
+        cometHalo.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
+        cometHalo.cornerRadius = 14
+        cometHalo.colors = [coreColor, softGlowColor, clearColor]
+        cometHalo.locations = [0.0, 0.28, 0.72]
+        cometHalo.startPoint = CGPoint(x: 0.5, y: 0.5)
+        cometHalo.endPoint = CGPoint(x: 1.0, y: 1.0)
+        cometHalo.position = CGPoint(x: 0, y: 0)
+        cometHalo.opacity = 0
+        rootLayer.addSublayer(cometHalo)
 
-        // 4. Twin Luminous Expanding Fronts (pixel-locked to each curtain's diagonal edge + soft 26pt light wash)
+        // 4. Twin Subtle Feathered Monochrome Fronts (pixel-locked to each curtain edge)
         func makeExpandingFront(washAboveLine: Bool) -> CALayer {
             let container = CALayer()
-            container.bounds = CGRect(x: 0, y: 0, width: diagLength + 80, height: 26)
+            container.bounds = CGRect(x: 0, y: 0, width: diagLength + 100, height: 22)
             container.anchorPoint = CGPoint(x: 0.5, y: washAboveLine ? 0.0 : 1.0)
             container.position = center
             container.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
@@ -193,19 +229,19 @@ private final class ThemeSplitOverlayNSView: NSView {
             let wash = CAGradientLayer()
             wash.frame = container.bounds
             wash.colors = washAboveLine
-                ? [clearColor, shimmerWashColor, beamCoreColor]
-                : [beamCoreColor, shimmerWashColor, clearColor]
-            wash.locations = washAboveLine ? [0.0, 0.72, 1.0] : [0.0, 0.28, 1.0]
+                ? [clearColor, washMidColor, washEdgeColor]
+                : [washEdgeColor, washMidColor, clearColor]
+            wash.locations = washAboveLine ? [0.0, 0.65, 1.0] : [0.0, 0.35, 1.0]
             wash.startPoint = CGPoint(x: 0.5, y: 1.0)
             wash.endPoint = CGPoint(x: 0.5, y: 0.0)
             container.addSublayer(wash)
 
             let core = CALayer()
-            core.frame = CGRect(x: 0, y: washAboveLine ? 0 : 24.2, width: container.bounds.width, height: 1.8)
-            core.backgroundColor = beamCoreColor
-            core.shadowColor = beamGlowColor
-            core.shadowRadius = 9
-            core.shadowOpacity = 0.9
+            core.frame = CGRect(x: 0, y: washAboveLine ? 0 : 21.0, width: container.bounds.width, height: 1.0)
+            core.backgroundColor = coreColor
+            core.shadowColor = softGlowColor
+            core.shadowRadius = 6
+            core.shadowOpacity = 0.75
             core.shadowOffset = .zero
             container.addSublayer(core)
 
@@ -217,43 +253,57 @@ private final class ThemeSplitOverlayNSView: NSView {
         rootLayer.addSublayer(upperFront)
         rootLayer.addSublayer(lowerFront)
 
-        // 5. Little Micro-Animation: Center Sun (Day) / Moon (Night) Bloom Emblem
-        let emblemLayer = makeCenterEmblemLayer(center: center, glowColor: beamGlowColor)
-        if let emblemLayer {
-            rootLayer.addSublayer(emblemLayer)
+        // 5. Delicate Neutral Micro-Stardust Motes drifting softly along the opening diagonal
+        struct SparkSpec {
+            let layer: CALayer
+            let start: CGPoint
+            let end: CGPoint
+            let delay: CFTimeInterval
+            let duration: CFTimeInterval
         }
-
-        // 6. Little Micro-Animation: Soft Drifting Stardust Particles along the Opening Diagonal
-        var sparkParticles: [(layer: CALayer, start: CGPoint, end: CGPoint, delay: CFTimeInterval)] = []
-        let sparkFractions: [CGFloat] = [0.16, 0.28, 0.39, 0.50, 0.61, 0.72, 0.84]
-        for (idx, frac) in sparkFractions.enumerated() {
+        var sparks: [SparkSpec] = []
+        let sparkCount = 18
+        for idx in 0..<sparkCount {
+            let frac = 0.08 + (CGFloat(idx) / CGFloat(sparkCount - 1)) * 0.84
             let side: CGFloat = (idx % 2 == 0) ? 1.0 : -1.0
-            let originPt = CGPoint(x: w * frac, y: h * frac)
-            let driftDist: CGFloat = 55 + CGFloat((idx * 23) % 65)
-            let endPt = CGPoint(x: originPt.x + nx * side * driftDist, y: originPt.y + ny * side * driftDist)
+            let tangentJitter = CGFloat(((idx * 37) % 27) - 13) * 1.3
+            let originPt = CGPoint(
+                x: w * frac + (w / diagLength) * tangentJitter,
+                y: h * frac + (h / diagLength) * tangentJitter
+            )
+            let driftDist: CGFloat = 28 + CGFloat((idx * 41) % 86)
+            let endPt = CGPoint(
+                x: originPt.x + nx * side * driftDist,
+                y: originPt.y + ny * side * driftDist
+            )
 
             let dot = CALayer()
-            let dotSize: CGFloat = (idx % 3 == 0) ? 5.5 : 3.8
+            let dotSize: CGFloat = (idx % 4 == 0) ? 3.2 : 2.0
             dot.bounds = CGRect(x: 0, y: 0, width: dotSize, height: dotSize)
             dot.cornerRadius = dotSize * 0.5
-            dot.backgroundColor = beamCoreColor
-            dot.shadowColor = beamGlowColor
-            dot.shadowRadius = 6
-            dot.shadowOpacity = 0.95
+            dot.backgroundColor = coreColor
+            dot.shadowColor = softGlowColor
+            dot.shadowRadius = 4.5
+            dot.shadowOpacity = 0.9
             dot.shadowOffset = .zero
             dot.position = originPt
             dot.opacity = 0
             rootLayer.addSublayer(dot)
-            sparkParticles.append((dot, originPt, endPt, CFTimeInterval(idx) * 0.025))
+
+            let delay = CFTimeInterval((idx * 17) % 7) * 0.015
+            let dur = 0.38 + CFTimeInterval((idx * 13) % 4) * 0.04
+            sparks.append(SparkSpec(layer: dot, start: originPt, end: endPt, delay: delay, duration: dur))
         }
 
-        // --- Silky Pacing & Easing Curves ---
-        let now = CACurrentMediaTime()
-        let phase1Duration: CFTimeInterval = 0.38
-        let phase2StartOffset: CFTimeInterval = 0.34 // Smooth 40ms overlap so momentum stays liquid!
-        let phase2Duration: CFTimeInterval = 0.82
-        let beamEase = CAMediaTimingFunction(controlPoints: 0.25, 0.10, 0.25, 1.0)
-        let curtainEase = CAMediaTimingFunction(controlPoints: 0.20, 1.00, 0.32, 1.0)
+        // --- Snappy & Liquid-Silky Pacing (~0.72s total, matched to ai.mer3y.xyz) ---
+        let now = rootLayer.convertTime(CACurrentMediaTime(), from: nil)
+        let phase1Duration: CFTimeInterval = 0.24
+        let phase2StartOffset: CFTimeInterval = 0.20
+        let phase2Duration: CFTimeInterval = 0.52
+
+        let beamEase = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let silkCurtainEase = CAMediaTimingFunction(controlPoints: 0.65, 0.0, 0.35, 1.0)
+        let fxEaseOut = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
 
         CATransaction.begin()
         CATransaction.setCompletionBlock {
@@ -262,7 +312,7 @@ private final class ThemeSplitOverlayNSView: NSView {
             }
         }
 
-        // Phase 1: Beam draws BL -> TR + Comet head rides the leading edge
+        // Phase 1: Beam Draws BL -> TR + Spark Tip
         let drawAnim = CABasicAnimation(keyPath: "strokeEnd")
         drawAnim.fromValue = 0.0
         drawAnim.toValue = 1.0
@@ -270,16 +320,17 @@ private final class ThemeSplitOverlayNSView: NSView {
         drawAnim.timingFunction = beamEase
         drawAnim.fillMode = .forwards
         drawAnim.isRemovedOnCompletion = false
-        beamLayer.add(drawAnim, forKey: "drawDiagonal")
+        beamLayer.add(drawAnim, forKey: "drawDiag")
 
-        let beamFade = CABasicAnimation(keyPath: "opacity")
-        beamFade.fromValue = 1.0
-        beamFade.toValue = 0.0
-        beamFade.beginTime = now + phase2StartOffset
-        beamFade.duration = 0.14
-        beamFade.fillMode = .forwards
-        beamFade.isRemovedOnCompletion = false
-        beamLayer.add(beamFade, forKey: "fadeBeam")
+        let fadeAnim = CABasicAnimation(keyPath: "opacity")
+        fadeAnim.fromValue = 1.0
+        fadeAnim.toValue = 0.0
+        fadeAnim.beginTime = now + phase2StartOffset + 0.02
+        fadeAnim.duration = 0.10
+        fadeAnim.timingFunction = fxEaseOut
+        fadeAnim.fillMode = .forwards
+        fadeAnim.isRemovedOnCompletion = false
+        beamLayer.add(fadeAnim, forKey: "fadeDiag")
 
         let cometMove = CABasicAnimation(keyPath: "position")
         cometMove.fromValue = NSValue(point: CGPoint(x: 0, y: 0))
@@ -288,17 +339,17 @@ private final class ThemeSplitOverlayNSView: NSView {
         cometMove.timingFunction = beamEase
         cometMove.fillMode = .forwards
         cometMove.isRemovedOnCompletion = false
-        cometHead.add(cometMove, forKey: "cometMove")
+        cometHalo.add(cometMove, forKey: "cometMove")
 
-        let cometOpacity = CAKeyframeAnimation(keyPath: "opacity")
-        cometOpacity.values = [0.0, 1.0, 1.0, 0.0]
-        cometOpacity.keyTimes = [0.0, 0.10, 0.85, 1.0]
-        cometOpacity.duration = phase1Duration + 0.06
-        cometOpacity.fillMode = .forwards
-        cometOpacity.isRemovedOnCompletion = false
-        cometHead.add(cometOpacity, forKey: "cometOpacity")
+        let cometOp = CAKeyframeAnimation(keyPath: "opacity")
+        cometOp.values = [0.0, 0.92, 0.85, 0.0]
+        cometOp.keyTimes = [0.0, 0.10, 0.86, 1.0]
+        cometOp.duration = phase1Duration + 0.04
+        cometOp.fillMode = .forwards
+        cometOp.isRemovedOnCompletion = false
+        cometHalo.add(cometOp, forKey: "cometOp")
 
-        // Phase 2: Dual curtains expand smoothly from center diagonal -> Top-Left & Bottom-Right
+        // Phase 2: Dual Curtains Part Symmetrically with Silk S-Curve Easing
         let upperEndPos = CGPoint(x: center.x + nx * travelDist, y: center.y + ny * travelDist)
         let lowerEndPos = CGPoint(x: center.x - nx * travelDist, y: center.y - ny * travelDist)
 
@@ -307,7 +358,7 @@ private final class ThemeSplitOverlayNSView: NSView {
         upperMaskAnim.toValue = NSValue(point: upperEndPos)
         upperMaskAnim.beginTime = now + phase2StartOffset
         upperMaskAnim.duration = phase2Duration
-        upperMaskAnim.timingFunction = curtainEase
+        upperMaskAnim.timingFunction = silkCurtainEase
         upperMaskAnim.fillMode = .forwards
         upperMaskAnim.isRemovedOnCompletion = false
         upperMask.add(upperMaskAnim, forKey: "expandUpperLeft")
@@ -317,18 +368,18 @@ private final class ThemeSplitOverlayNSView: NSView {
         lowerMaskAnim.toValue = NSValue(point: lowerEndPos)
         lowerMaskAnim.beginTime = now + phase2StartOffset
         lowerMaskAnim.duration = phase2Duration
-        lowerMaskAnim.timingFunction = curtainEase
+        lowerMaskAnim.timingFunction = silkCurtainEase
         lowerMaskAnim.fillMode = .forwards
         lowerMaskAnim.isRemovedOnCompletion = false
         lowerMask.add(lowerMaskAnim, forKey: "expandLowerRight")
 
-        // Twin glowing feathered fronts glide locked to the expanding split
+        // Twin Colorless Feathered Light-Wash Fronts Locked to Each Edge
         let upperFrontMove = CABasicAnimation(keyPath: "position")
         upperFrontMove.fromValue = NSValue(point: center)
         upperFrontMove.toValue = NSValue(point: upperEndPos)
         upperFrontMove.beginTime = now + phase2StartOffset
         upperFrontMove.duration = phase2Duration
-        upperFrontMove.timingFunction = curtainEase
+        upperFrontMove.timingFunction = silkCurtainEase
         upperFrontMove.fillMode = .forwards
         upperFrontMove.isRemovedOnCompletion = false
         upperFront.add(upperFrontMove, forKey: "moveUpperFront")
@@ -338,14 +389,14 @@ private final class ThemeSplitOverlayNSView: NSView {
         lowerFrontMove.toValue = NSValue(point: lowerEndPos)
         lowerFrontMove.beginTime = now + phase2StartOffset
         lowerFrontMove.duration = phase2Duration
-        lowerFrontMove.timingFunction = curtainEase
+        lowerFrontMove.timingFunction = silkCurtainEase
         lowerFrontMove.fillMode = .forwards
         lowerFrontMove.isRemovedOnCompletion = false
         lowerFront.add(lowerFrontMove, forKey: "moveLowerFront")
 
         let frontOpacity = CAKeyframeAnimation(keyPath: "opacity")
-        frontOpacity.values = [0.0, 0.95, 0.78, 0.0]
-        frontOpacity.keyTimes = [0.0, 0.08, 0.65, 1.0]
+        frontOpacity.values = [0.0, 0.85, 0.55, 0.0]
+        frontOpacity.keyTimes = [0.0, 0.10, 0.68, 1.0]
         frontOpacity.beginTime = now + phase2StartOffset
         frontOpacity.duration = phase2Duration
         frontOpacity.fillMode = .forwards
@@ -353,119 +404,37 @@ private final class ThemeSplitOverlayNSView: NSView {
         upperFront.add(frontOpacity, forKey: "upperFrontFade")
         lowerFront.add(frontOpacity, forKey: "lowerFrontFade")
 
-        // Center Sun/Moon Emblem Bloom Animation
-        if let emblemLayer {
-            let scaleAnim = CAKeyframeAnimation(keyPath: "transform.scale")
-            scaleAnim.values = [0.45, 1.08, 1.24]
-            scaleAnim.keyTimes = [0.0, 0.45, 1.0]
-            scaleAnim.beginTime = now + phase2StartOffset
-            scaleAnim.duration = 0.62
-            scaleAnim.timingFunction = curtainEase
-            scaleAnim.fillMode = .forwards
-            scaleAnim.isRemovedOnCompletion = false
-            emblemLayer.add(scaleAnim, forKey: "emblemScale")
-
-            let rotAnim = CABasicAnimation(keyPath: "transform.rotation.z")
-            rotAnim.fromValue = targetIsDark ? -0.32 : -0.45
-            rotAnim.toValue = 0.08
-            rotAnim.beginTime = now + phase2StartOffset
-            rotAnim.duration = 0.62
-            rotAnim.timingFunction = curtainEase
-            rotAnim.fillMode = .forwards
-            rotAnim.isRemovedOnCompletion = false
-            emblemLayer.add(rotAnim, forKey: "emblemRotate")
-
-            let emOpacity = CAKeyframeAnimation(keyPath: "opacity")
-            emOpacity.values = [0.0, 0.92, 0.82, 0.0]
-            emOpacity.keyTimes = [0.0, 0.18, 0.62, 1.0]
-            emOpacity.beginTime = now + phase2StartOffset
-            emOpacity.duration = 0.64
-            emOpacity.fillMode = .forwards
-            emOpacity.isRemovedOnCompletion = false
-            emblemLayer.add(emOpacity, forKey: "emblemOpacity")
-        }
-
-        // Stardust Particles drifting outward softly
-        for (idx, p) in sparkParticles.enumerated() {
+        // Subtle Drifting Monochrome Stardust Motes
+        for (idx, spark) in sparks.enumerated() {
             let pMove = CABasicAnimation(keyPath: "position")
-            pMove.fromValue = NSValue(point: p.start)
-            pMove.toValue = NSValue(point: p.end)
-            pMove.beginTime = now + phase2StartOffset + p.delay
-            pMove.duration = 0.62
-            pMove.timingFunction = curtainEase
+            pMove.fromValue = NSValue(point: spark.start)
+            pMove.toValue = NSValue(point: spark.end)
+            pMove.beginTime = now + phase2StartOffset + spark.delay
+            pMove.duration = spark.duration
+            pMove.timingFunction = fxEaseOut
             pMove.fillMode = .forwards
             pMove.isRemovedOnCompletion = false
-            p.layer.add(pMove, forKey: "sparkMove\(idx)")
+            spark.layer.add(pMove, forKey: "sparkMove\(idx)")
+
+            let pScale = CAKeyframeAnimation(keyPath: "transform.scale")
+            pScale.values = [0.4, 1.15, 0.75, 0.15]
+            pScale.keyTimes = [0.0, 0.25, 0.68, 1.0]
+            pScale.beginTime = now + phase2StartOffset + spark.delay
+            pScale.duration = spark.duration
+            pScale.fillMode = .forwards
+            pScale.isRemovedOnCompletion = false
+            spark.layer.add(pScale, forKey: "sparkScale\(idx)")
 
             let pOp = CAKeyframeAnimation(keyPath: "opacity")
-            pOp.values = [0.0, 0.95, 0.0]
-            pOp.keyTimes = [0.0, 0.25, 1.0]
-            pOp.beginTime = now + phase2StartOffset + p.delay
-            pOp.duration = 0.60
+            pOp.values = [0.0, 0.82, 0.42, 0.0]
+            pOp.keyTimes = [0.0, 0.22, 0.68, 1.0]
+            pOp.beginTime = now + phase2StartOffset + spark.delay
+            pOp.duration = spark.duration
             pOp.fillMode = .forwards
             pOp.isRemovedOnCompletion = false
-            p.layer.add(pOp, forKey: "sparkOp\(idx)")
+            spark.layer.add(pOp, forKey: "sparkOp\(idx)")
         }
 
         CATransaction.commit()
-    }
-
-    private func makeCenterEmblemLayer(center: CGPoint, glowColor: CGColor) -> CALayer? {
-        let symbolName = targetIsDark ? "moon.stars.fill" : "sun.max.fill"
-        let cfg = NSImage.SymbolConfiguration(pointSize: 34, weight: .medium)
-        guard let baseImg = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(cfg) else {
-            return nil
-        }
-
-        let tintColor: NSColor = targetIsDark
-            ? NSColor(red: 0.78, green: 0.88, blue: 1.0, alpha: 1.0)
-            : NSColor(red: 1.0, green: 0.72, blue: 0.20, alpha: 1.0)
-
-        let canvasSize = NSSize(width: 68, height: 68)
-        let rendered = NSImage(size: canvasSize, flipped: false) { rect in
-            let imgSize = baseImg.size
-            let drawRect = NSRect(
-                x: (rect.width - imgSize.width) * 0.5,
-                y: (rect.height - imgSize.height) * 0.5,
-                width: imgSize.width,
-                height: imgSize.height
-            )
-            baseImg.draw(in: drawRect)
-            tintColor.set()
-            drawRect.fill(using: .sourceAtop)
-            return true
-        }
-
-        let hints: [NSImageRep.HintKey: Any] = [
-            .ctm: AffineTransform(scale: backingScale)
-        ]
-        guard let cgImg = rendered.cgImage(forProposedRect: nil, context: nil, hints: hints) else {
-            return nil
-        }
-
-        let badge = CALayer()
-        badge.bounds = CGRect(x: 0, y: 0, width: 68, height: 68)
-        badge.cornerRadius = 34
-        badge.position = center
-        badge.backgroundColor = (targetIsDark
-            ? NSColor(red: 0.10, green: 0.13, blue: 0.22, alpha: 0.78)
-            : NSColor(red: 1.0, green: 0.98, blue: 0.92, alpha: 0.85)).cgColor
-        badge.borderColor = glowColor
-        badge.borderWidth = 1.2
-        badge.shadowColor = glowColor
-        badge.shadowRadius = 18
-        badge.shadowOpacity = 0.85
-        badge.shadowOffset = .zero
-        badge.opacity = 0
-
-        let iconLayer = CALayer()
-        iconLayer.frame = badge.bounds
-        iconLayer.contents = cgImg
-        iconLayer.contentsScale = backingScale
-        iconLayer.contentsGravity = .center
-        badge.addSublayer(iconLayer)
-
-        return badge
     }
 }

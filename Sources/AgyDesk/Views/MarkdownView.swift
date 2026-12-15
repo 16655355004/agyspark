@@ -6,7 +6,7 @@ import SwiftUI
 struct MarkdownContentView: View, Equatable {
     let text: String
     let isStreaming: Bool
-    let accentColor: Color
+    @Environment(\.colorScheme) private var colorScheme
 
     nonisolated static func == (lhs: MarkdownContentView, rhs: MarkdownContentView) -> Bool {
         lhs.text == rhs.text && lhs.isStreaming == rhs.isStreaming
@@ -27,27 +27,27 @@ struct MarkdownContentView: View, Equatable {
     private func blockView(_ block: MarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let content):
-            Text(MarkdownParser.inlineAttributed(content))
+            Text(MarkdownParser.inlineAttributed(content, cacheable: !isStreaming))
                 .font(headingFont(for: level))
                 .tracking(level <= 2 ? -0.25 : 0)
                 .foregroundStyle(DeskTheme.textPrimary)
                 .padding(.top, level <= 2 ? 7 : 3)
 
         case .paragraph(let content):
-            Text(MarkdownParser.inlineAttributed(content))
+            Text(MarkdownParser.inlineAttributed(content, cacheable: !isStreaming))
                 .font(.system(size: 14, weight: .regular))
                 .lineSpacing(5)
                 .foregroundStyle(DeskTheme.textPrimary)
 
-        case .code(let language, let code, _):
-            CodeBlockView(language: language, code: code, accentColor: accentColor)
+        case .code(let language, let code):
+            CodeBlockView(language: language, code: code, isDark: colorScheme == .dark, isStreaming: isStreaming)
 
         case .quote(let content):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(DeskTheme.borderStrong)
                     .frame(width: 2.5)
-                Text(MarkdownParser.inlineAttributed(content))
+                Text(MarkdownParser.inlineAttributed(content, cacheable: !isStreaming))
                     .font(.system(size: 13.5, weight: .regular))
                     .lineSpacing(4.5)
                     .foregroundStyle(DeskTheme.textSecondary)
@@ -62,7 +62,7 @@ struct MarkdownContentView: View, Equatable {
                             .font(.system(size: 13, weight: .medium, design: ordered ? .monospaced : .default))
                             .foregroundStyle(DeskTheme.textSecondary)
                             .frame(minWidth: ordered ? 18 : 10, alignment: .trailing)
-                        Text(MarkdownParser.inlineAttributed(item))
+                        Text(MarkdownParser.inlineAttributed(item, cacheable: !isStreaming))
                             .font(.system(size: 14))
                             .lineSpacing(4.5)
                             .foregroundStyle(DeskTheme.textPrimary)
@@ -95,9 +95,11 @@ struct MarkdownContentView: View, Equatable {
 private struct CodeBlockView: View {
     let language: String
     let code: String
-    let accentColor: Color
+    let isDark: Bool
+    let isStreaming: Bool
 
     @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -120,7 +122,7 @@ private struct CodeBlockView: View {
                     .padding(.vertical, 2.5)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.white.opacity(copied ? 0.08 : 0.04))
+                            .fill(copied ? DeskTheme.green.opacity(0.12) : DeskTheme.pillFill)
                     )
                 }
                 .buttonStyle(.plain)
@@ -134,7 +136,7 @@ private struct CodeBlockView: View {
                 .frame(height: 0.7)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(SyntaxHighlighter.highlight(code: code, language: language))
+                Text(SyntaxHighlighter.highlight(code: code, language: language, isDark: isDark, cacheable: !isStreaming))
                     .font(.system(size: 12.4, weight: .regular, design: .monospaced))
                     .lineSpacing(4)
                     .padding(12)
@@ -157,8 +159,10 @@ private struct CodeBlockView: View {
         pb.clearContents()
         pb.setString(code, forType: .string)
         copied = true
-        Task { @MainActor in
+        resetTask?.cancel()
+        resetTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.4))
+            guard !Task.isCancelled else { return }
             copied = false
         }
     }
@@ -195,7 +199,7 @@ private struct MarkdownTableView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .background(rowIdx % 2 == 1 ? Color.white.opacity(0.02) : Color.clear)
+                    .background(rowIdx % 2 == 1 ? DeskTheme.subtleFill : Color.clear)
                 }
             }
             .background(DeskTheme.codeBackground)

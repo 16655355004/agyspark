@@ -14,31 +14,25 @@ enum DeskTheme {
         })
     }
 
-    static var windowBackgroundNSColor: NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark
-                ? NSColor(red: 0.067, green: 0.071, blue: 0.078, alpha: 1.0)
-                : NSColor(red: 0.980, green: 0.982, blue: 0.988, alpha: 1.0)
-        }
+    static let windowBackgroundNSColor: NSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.067, green: 0.071, blue: 0.078, alpha: 1.0)
+            : NSColor(red: 0.980, green: 0.982, blue: 0.988, alpha: 1.0)
     }
 
-    static var primaryTextNSColor: NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark
-                ? NSColor(red: 0.925, green: 0.933, blue: 0.949, alpha: 1.0)
-                : NSColor(red: 0.118, green: 0.125, blue: 0.145, alpha: 1.0)
-        }
+    static let primaryTextNSColor: NSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.925, green: 0.933, blue: 0.949, alpha: 1.0)
+            : NSColor(red: 0.118, green: 0.125, blue: 0.145, alpha: 1.0)
     }
 
-    static var placeholderNSColor: NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark
-                ? NSColor(red: 0.427, green: 0.451, blue: 0.490, alpha: 1.0)
-                : NSColor(red: 0.500, green: 0.530, blue: 0.575, alpha: 1.0)
-        }
+    static let placeholderNSColor: NSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.427, green: 0.451, blue: 0.490, alpha: 1.0)
+            : NSColor(red: 0.500, green: 0.530, blue: 0.575, alpha: 1.0)
     }
 
     // Surfaces
@@ -79,13 +73,27 @@ enum DeskTheme {
         light: (0.960, 0.964, 0.974, 1.0)
     )
 
-    static let cardFillHover = dynamic(
-        dark: (1.0, 1.0, 1.0, 0.055),
-        light: (0.0, 0.0, 0.0, 0.045)
+    static let subtleFill = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.035),
+        light: (0.0, 0.0, 0.0, 0.035)
     )
     static let pillFill = dynamic(
-        dark: (1.0, 1.0, 1.0, 0.055),
-        light: (0.0, 0.0, 0.0, 0.05)
+        dark: (1.0, 1.0, 1.0, 0.06),
+        light: (0.0, 0.0, 0.0, 0.055)
+    )
+    static let trackFill = dynamic(
+        dark: (1.0, 1.0, 1.0, 0.11),
+        light: (0.0, 0.0, 0.0, 0.10)
+    )
+    /// High-contrast foreground on `DeskTheme.textPrimary` solid buttons (dark ink in Dark Mode, white in Light Mode).
+    static let invertedText = dynamic(
+        dark: (0.07, 0.08, 0.09, 0.94),
+        light: (1.0, 1.0, 1.0, 0.98)
+    )
+    /// High-contrast foreground on solid `DeskTheme.blue` / `DeskTheme.green` buttons.
+    static let accentButtonForeground = dynamic(
+        dark: (0.06, 0.08, 0.10, 0.92),
+        light: (1.0, 1.0, 1.0, 0.98)
     )
     static let hairline = dynamic(
         dark: (1.0, 1.0, 1.0, 0.085),
@@ -105,7 +113,6 @@ enum DeskTheme {
         dark: (0.54, 0.71, 0.97, 1.0),
         light: (0.12, 0.44, 0.88, 1.0)
     )
-    static let blueStrong = Color(red: 0.25, green: 0.52, blue: 0.96)
     static let green = dynamic(
         dark: (0.25, 0.83, 0.56, 1.0),
         light: (0.08, 0.62, 0.36, 1.0)
@@ -137,18 +144,6 @@ enum DeskTheme {
         light: (0.525, 0.553, 0.600, 1.0)
     )
 
-    static func specularStroke(
-        tint: Color = .white,
-        topOpacity: Double = 0.12,
-        bottomOpacity: Double = 0.07
-    ) -> LinearGradient {
-        LinearGradient(
-            colors: [tint.opacity(topOpacity), tint.opacity(bottomOpacity)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
     static func formatTokenCount(_ count: Int) -> String {
         guard count > 0 else { return "0" }
         if count >= 1_000_000 {
@@ -163,27 +158,22 @@ enum DeskTheme {
 
 struct DeskGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 10
-    var tint: Color = .clear
-    var borderTint: Color = .white
 
     func body(content: Content) -> some View {
         content.background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(tint == .clear ? DeskTheme.cardFill : tint.opacity(0.085))
+                .fill(DeskTheme.cardFill)
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(
-                            borderTint == .white ? DeskTheme.borderSubtle : borderTint.opacity(0.30),
-                            lineWidth: 0.8
-                        )
+                        .stroke(DeskTheme.borderSubtle, lineWidth: 0.8)
                 )
         )
     }
 }
 
 extension View {
-    func deskGlassCard(cornerRadius: CGFloat = 10, tint: Color = .clear, borderTint: Color = .white) -> some View {
-        modifier(DeskGlassCardModifier(cornerRadius: cornerRadius, tint: tint, borderTint: borderTint))
+    func deskGlassCard(cornerRadius: CGFloat = 10) -> some View {
+        modifier(DeskGlassCardModifier(cornerRadius: cornerRadius))
     }
 }
 

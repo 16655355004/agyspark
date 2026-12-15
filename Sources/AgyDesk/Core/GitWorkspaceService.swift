@@ -16,12 +16,20 @@ enum GitWorkspaceService {
         }
 
         async let branchTask = runGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwd, timeout: 4)
-        async let porcelainTask = runGit(["status", "--porcelain=v1", "-uall"], cwd: cwd, timeout: 5)
-        async let numstatTask = runGit(["diff", "--numstat", "HEAD"], cwd: cwd, timeout: 5)
+        async let porcelainTask = runGit(["-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall"], cwd: cwd, timeout: 5)
+        async let numstatHeadTask = runGit(["-c", "core.quotepath=false", "diff", "--numstat", "HEAD"], cwd: cwd, timeout: 5)
 
-        let branch = (await branchTask).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let branchRes = await branchTask
+        let branch = branchRes.exitCode == 0 ? branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let porcelain = (await porcelainTask).stdout
-        let numstat = (await numstatTask).stdout
+        let headStatRes = await numstatHeadTask
+        let numstat: String
+        if headStatRes.exitCode == 0 {
+            numstat = headStatRes.stdout
+        } else {
+            // Unborn HEAD (fresh repo with 0 commits)
+            numstat = (await runGit(["-c", "core.quotepath=false", "diff", "--numstat"], cwd: cwd, timeout: 5)).stdout
+        }
 
         // Parse +add / -del counts per file
         var statsByPath: [String: (Int, Int)] = [:]
@@ -30,7 +38,7 @@ enum GitWorkspaceService {
             guard cols.count >= 3 else { continue }
             let adds = Int(cols[0]) ?? 0
             let dels = Int(cols[1]) ?? 0
-            let path = String(cols[2])
+            let path = unquoteGitPath(String(cols[2]))
             statsByPath[path] = (adds, dels)
         }
 
@@ -38,13 +46,12 @@ enum GitWorkspaceService {
         for rawLine in porcelain.components(separatedBy: .newlines) {
             guard rawLine.count >= 4 else { continue }
             let codeRaw = String(rawLine.prefix(2))
-            let pathPart = String(rawLine.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            // Handle rename syntax "old -> new"
+            let pathPart = String(rawLine.dropFirst(3))
             let finalPath: String
             if let arrowRange = pathPart.range(of: " -> ") {
-                finalPath = String(pathPart[arrowRange.upperBound...])
+                finalPath = unquoteGitPath(String(pathPart[arrowRange.upperBound...]))
             } else {
-                finalPath = pathPart.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                finalPath = unquoteGitPath(pathPart)
             }
             guard !finalPath.isEmpty else { continue }
 
@@ -73,23 +80,26 @@ enum GitWorkspaceService {
         return GitWorkspaceStatus(
             isGitRepo: true,
             branchName: branch.isEmpty ? "HEAD" : branch,
-            changes: changes,
-            updatedAt: Date()
+            changes: changes
         )
     }
 
     /// Returns a unified diff for either a specific relative path or the entire working tree (including untracked previews).
     static func fetchUnifiedDiff(cwd: String, filePath: String? = nil, maxChars: Int = 60_000) async -> String {
         if let filePath, !filePath.isEmpty {
-            let diffRes = await runGit(["diff", "HEAD", "--", filePath], cwd: cwd, timeout: 8)
-            let tracked = diffRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let diffRes = await runGit(["-c", "core.quotepath=false", "diff", "HEAD", "--", filePath], cwd: cwd, timeout: 8)
+            var tracked = diffRes.exitCode == 0 ? diffRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            if tracked.isEmpty && diffRes.exitCode != 0 {
+                let fallback = await runGit(["-c", "core.quotepath=false", "diff", "--", filePath], cwd: cwd, timeout: 8)
+                tracked = fallback.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             if !tracked.isEmpty {
                 return truncateDiff(tracked, maxChars: maxChars)
             }
-            // Fallback for newly created untracked file: render pseudo-diff preview
-            let fullURL = URL(fileURLWithPath: cwd).appendingPathComponent(filePath)
-            if let data = try? Data(contentsOf: fullURL),
-               let content = String(data: data.prefix(24_000), encoding: .utf8) {
+            // Fallback for newly created untracked file: render safe UTF-8 pseudo-diff preview
+            guard let fullURL = safeWorkspaceURL(cwd: cwd, relativePath: filePath) else { return "" }
+            if let data = try? Data(contentsOf: fullURL) {
+                let content = String(decoding: data.prefix(24_000), as: UTF8.self)
                 let lines = content.components(separatedBy: .newlines).prefix(300)
                 let body = lines.map { "+\($0)" }.joined(separator: "\n")
                 return truncateDiff("--- /dev/null\n+++ b/\(filePath)\n@@ -0,0 +1,\(lines.count) @@\n\(body)", maxChars: maxChars)
@@ -97,26 +107,31 @@ enum GitWorkspaceService {
             return ""
         }
 
-        let diffRes = await runGit(["diff", "HEAD"], cwd: cwd, timeout: 10)
-        var combined = diffRes.stdout
+        let diffRes = await runGit(["-c", "core.quotepath=false", "diff", "HEAD"], cwd: cwd, timeout: 10)
+        var combined: String
+        if diffRes.exitCode == 0 {
+            combined = diffRes.stdout
+        } else {
+            combined = (await runGit(["-c", "core.quotepath=false", "diff"], cwd: cwd, timeout: 10)).stdout
+        }
 
         // Append compact summaries of untracked files so reviewer sees brand-new files too
-        let untrackedRes = await runGit(["ls-files", "--others", "--exclude-standard"], cwd: cwd, timeout: 5)
+        let untrackedRes = await runGit(["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"], cwd: cwd, timeout: 5)
         let untrackedFiles = untrackedRes.stdout
             .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { unquoteGitPath($0.trimmingCharacters(in: .newlines)) }
             .filter { !$0.isEmpty }
             .prefix(8)
 
         for relPath in untrackedFiles {
-            let fullURL = URL(fileURLWithPath: cwd).appendingPathComponent(relPath)
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fullURL.path),
+            guard let fullURL = safeWorkspaceURL(cwd: cwd, relativePath: relPath),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: fullURL.path),
                   let size = (attrs[.size] as? NSNumber)?.intValue,
                   size <= 120_000,
-                  let data = try? Data(contentsOf: fullURL),
-                  let text = String(data: data, encoding: .utf8) else {
+                  let data = try? Data(contentsOf: fullURL) else {
                 continue
             }
+            let text = String(decoding: data, as: UTF8.self)
             let lines = text.components(separatedBy: .newlines).prefix(160)
             let body = lines.map { "+\($0)" }.joined(separator: "\n")
             combined += "\n--- /dev/null\n+++ b/\(relPath)\n@@ -0,0 +1,\(lines.count) @@\n\(body)\n"
@@ -146,21 +161,33 @@ enum GitWorkspaceService {
             label: label,
             commitOrStashRef: ref,
             branchName: status.branchName,
-            createdAt: Date(),
-            changedFileCount: status.changes.count
+            createdAt: Date()
         )
     }
 
-    /// Reverts a single file back to HEAD (or removes it if untracked).
+    /// Reverts a single file back to HEAD (or removes it ONLY when verified untracked & inside workspace).
     static func revertSingleFile(cwd: String, relativePath: String) async -> Bool {
+        guard let targetURL = safeWorkspaceURL(cwd: cwd, relativePath: relativePath) else {
+            return false
+        }
+
         let checkTracked = await runGit(["ls-files", "--error-unmatch", "--", relativePath], cwd: cwd, timeout: 4)
         if checkTracked.exitCode == 0 {
             let res = await runGit(["checkout", "HEAD", "--", relativePath], cwd: cwd, timeout: 6)
             return res.exitCode == 0
-        } else {
-            let url = URL(fileURLWithPath: cwd).appendingPathComponent(relativePath)
-            return (try? FileManager.default.removeItem(at: url)) != nil
         }
+
+        // Explicitly confirm the file is untracked before deleting so transient git errors never delete tracked files
+        let checkUntracked = await runGit(
+            ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "--", relativePath],
+            cwd: cwd,
+            timeout: 4
+        )
+        guard checkUntracked.exitCode == 0,
+              !checkUntracked.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return (try? FileManager.default.removeItem(at: targetURL)) != nil
     }
 
     /// Restores tracked files to a saved checkpoint ref cleanly.
@@ -173,11 +200,11 @@ enum GitWorkspaceService {
 
     static func listWorkspaceFiles(cwd: String, limit: Int = 320) async -> [WorkspaceFileEntry] {
         // Fast path: git ls-files (tracked + untracked non-ignored)
-        let gitRes = await runGit(["ls-files", "--cached", "--others", "--exclude-standard"], cwd: cwd, timeout: 4)
+        let gitRes = await runGit(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"], cwd: cwd, timeout: 4)
         if gitRes.exitCode == 0 && !gitRes.stdout.isEmpty {
             let lines = gitRes.stdout
                 .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map { unquoteGitPath($0.trimmingCharacters(in: .newlines)) }
                 .filter { !$0.isEmpty }
                 .prefix(limit)
             return lines.map { rel in
@@ -225,97 +252,41 @@ enum GitWorkspaceService {
         }.value
     }
 
-    // MARK: - Subprocess Helper
+    // MARK: - Helpers
 
-    private struct GitResult: Sendable {
-        let exitCode: Int32
-        let stdout: String
-        let stderr: String
+    /// Ensures a relative path resolves strictly inside `cwd` (blocks `..` traversal and absolute paths).
+    private static func safeWorkspaceURL(cwd: String, relativePath: String) -> URL? {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/") else { return nil }
+        let rootURL = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = rootURL.appendingPathComponent(relativePath).standardizedFileURL
+        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate
     }
 
-    private static func runGit(_ arguments: [String], cwd: String, timeout: TimeInterval) async -> GitResult {
-        await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            proc.arguments = arguments
-            proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
-            proc.standardInput = FileHandle.nullDevice
-            proc.environment = ProcessSupervisor.cleanAgyEnvironment()
+    private static func unquoteGitPath(_ raw: String) -> String {
+        if raw.hasPrefix("\""), raw.hasSuffix("\""), raw.count >= 2 {
+            return String(raw.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+        }
+        return raw
+    }
 
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = errPipe
-
-            let outCollector = GitOutputBuffer(limit: 512_000)
-            let errCollector = GitOutputBuffer(limit: 64_000)
-
-            outPipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; return }
-                outCollector.append(d)
-            }
-            errPipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; return }
-                errCollector.append(d)
-            }
-
-            do {
-                try proc.run()
-            } catch {
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                return GitResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
-            }
-
-            ProcessSupervisor.shared.register(proc)
-            let timer = DispatchWorkItem {
-                if proc.isRunning {
-                    ProcessSupervisor.shared.terminate(proc, graceSeconds: 0.3)
-                }
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
-            proc.waitUntilExit()
-            timer.cancel()
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            ProcessSupervisor.shared.unregister(pid: proc.processIdentifier)
-
-            return GitResult(
-                exitCode: proc.terminationStatus,
-                stdout: outCollector.string(),
-                stderr: errCollector.string()
-            )
-        }.value
+    private static func runGit(_ arguments: [String], cwd: String, timeout: TimeInterval) async -> ProcessRunResult {
+        await ProcessRunner.run(
+            executablePath: "/usr/bin/git",
+            arguments: arguments,
+            cwd: cwd,
+            timeout: timeout,
+            stdoutLimit: 512_000,
+            stderrLimit: 64_000,
+            keepTail: false
+        )
     }
 
     private static func truncateDiff(_ text: String, maxChars: Int) -> String {
         if text.count <= maxChars { return text }
         return String(text.prefix(maxChars)) + "\n\n... [Diff 已截断，共 \(text.count) 字符]"
-    }
-}
-
-private final class GitOutputBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    private let limit: Int
-
-    init(limit: Int) {
-        self.limit = limit
-    }
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        if data.count < limit {
-            data.append(chunk)
-        }
-        lock.unlock()
-    }
-
-    func string() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
     }
 }

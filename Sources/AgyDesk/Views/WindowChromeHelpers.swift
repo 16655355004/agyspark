@@ -8,6 +8,8 @@ final class WindowMaximizeTracker {
     static let shared = WindowMaximizeTracker()
     private var savedFrames: [ObjectIdentifier: NSRect] = [:]
     private var monitorInstalled = false
+    private var eventMonitor: Any?
+    private var closeObserver: NSObjectProtocol?
 
     /// Local double-click monitor for the unified top titlebar strip so double-clicking
     /// empty titlebar chrome ALWAYS expands/restores the window horizontally & vertically
@@ -16,7 +18,19 @@ final class WindowMaximizeTracker {
         guard !monitorInstalled else { return }
         monitorInstalled = true
 
-        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let closedWindow = note.object as? NSWindow else { return }
+            let key = ObjectIdentifier(closedWindow)
+            MainActor.assumeIsolated {
+                _ = self?.savedFrames.removeValue(forKey: key)
+            }
+        }
+
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
             guard event.clickCount == 2,
                   let window = event.window,
                   window.canBecomeKey,
@@ -58,7 +72,8 @@ final class WindowMaximizeTracker {
     }
 
     func toggleMaximize(window: NSWindow) {
-        guard let screen = window.screen ?? NSScreen.main else { return }
+        guard !window.styleMask.contains(.fullScreen),
+              let screen = window.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
         let key = ObjectIdentifier(window)
 
@@ -103,6 +118,8 @@ struct WindowChromeConfigurator: NSViewRepresentable {
     }
 
     final class WindowChromeHostView: NSView {
+        private var configuredWindowID: ObjectIdentifier?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             configureWindowIfNeeded()
@@ -110,6 +127,10 @@ struct WindowChromeConfigurator: NSViewRepresentable {
 
         func configureWindowIfNeeded() {
             guard let window else { return }
+            let wid = ObjectIdentifier(window)
+            guard configuredWindowID != wid else { return }
+            configuredWindowID = wid
+
             WindowMaximizeTracker.shared.installTitlebarDoubleClickMonitorIfNeeded()
 
             window.styleMask.insert(.fullSizeContentView)
@@ -119,10 +140,12 @@ struct WindowChromeConfigurator: NSViewRepresentable {
             window.isMovableByWindowBackground = false
             window.backgroundColor = DeskTheme.windowBackgroundNSColor
 
-            for btnType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                if let btn = window.standardWindowButton(btnType) {
-                    btn.isHidden = false
-                    btn.isEnabled = true
+            if !window.styleMask.contains(.fullScreen) {
+                for btnType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let btn = window.standardWindowButton(btnType) {
+                        btn.isHidden = false
+                        btn.isEnabled = true
+                    }
                 }
             }
         }

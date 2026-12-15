@@ -144,6 +144,7 @@ private struct SidebarResizeHandle: View {
     @Binding var sidebarWidth: CGFloat
     @Binding var dragStartSidebarWidth: CGFloat?
     @State private var isHovered = false
+    @State private var cursorPushed = false
 
     var body: some View {
         ZStack {
@@ -163,7 +164,19 @@ private struct SidebarResizeHandle: View {
             withAnimation(.easeInOut(duration: 0.14)) {
                 isHovered = inside
             }
-            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            if inside, !cursorPushed {
+                NSCursor.resizeLeftRight.push()
+                cursorPushed = true
+            } else if !inside, cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
+        .onDisappear {
+            if cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
         }
         .gesture(
             DragGesture(minimumDistance: 1)
@@ -210,7 +223,7 @@ private struct AppUpdateBannerView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.8, weight: .semibold))
-                .foregroundStyle(Color.black.opacity(0.9))
+                .foregroundStyle(DeskTheme.accentButtonForeground)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3.5)
                 .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.green))
@@ -237,7 +250,7 @@ private struct AppUpdateBannerView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.8, weight: .semibold))
-                .foregroundStyle(Color.black.opacity(0.9))
+                .foregroundStyle(DeskTheme.invertedText)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3.5)
                 .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.textPrimary))
@@ -291,99 +304,6 @@ private struct AppUpdateBannerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(tint.opacity(0.08))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(DeskTheme.hairline).frame(height: 0.7)
-        }
-    }
-}
-
-// MARK: - Active Multi-Agent Collaboration Strip
-
-private struct CollabActiveBannerView: View {
-    @ObservedObject var state: AppState
-
-    var body: some View {
-        let dir = state.collabConfig.director
-        let work = state.collabConfig.worker
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Image(systemName: state.collabConfig.mode.icon)
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(dir.brand.accentColor)
-                Text(state.collabConfig.mode.shortTitle)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(DeskTheme.textPrimary)
-            }
-
-            HStack(spacing: 5) {
-                BrandLogoView(brand: dir.brand, size: 12)
-                Text("主控/审查: \(dir.shortName)")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(dir.brand.accentColor)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(Capsule().fill(dir.brand.accentColor.opacity(0.14)))
-
-            Button {
-                state.swapCollabRoles()
-            } label: {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(DeskTheme.textSecondary)
-                    .padding(4)
-                    .background(Circle().fill(Color.white.opacity(0.08)))
-            }
-            .buttonStyle(.plain)
-            .disabled(state.isStreaming)
-            .help("一键互换主控/审查与执行方角色 (⇧⌘X)")
-
-            HStack(spacing: 5) {
-                BrandLogoView(brand: work.brand, size: 12)
-                Text("执行开发: \(work.shortName)")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(work.brand.accentColor)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(Capsule().fill(work.brand.accentColor.opacity(0.14)))
-
-            if !state.collabPhaseLabel.isEmpty {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini).scaleEffect(0.62)
-                    Text(state.collabPhaseLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(DeskTheme.amber)
-                }
-                .padding(.leading, 4)
-            }
-
-            Spacer()
-
-            Button("配置") {
-                state.showCollabPopover = true
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(DeskTheme.textSecondary)
-            .disabled(state.isStreaming)
-
-            Button {
-                state.toggleCollabMode()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(DeskTheme.textTertiary)
-                    .padding(4)
-                    .background(Circle().fill(Color.white.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-            .disabled(state.isStreaming)
-            .help("关闭多引擎联动模式")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(DeskTheme.sidebarBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(DeskTheme.hairline).frame(height: 0.7)
         }

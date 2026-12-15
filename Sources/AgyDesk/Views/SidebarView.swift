@@ -284,7 +284,7 @@ struct SidebarView: View {
                             .foregroundStyle(DeskTheme.textSecondary)
                     }
                     .buttonStyle(.plain)
-                    .help("切换外观主题：当前 \(state.appearanceMode.title)（点击切换深色/浅色/跟随系统）")
+                    .help("一键切换日夜外观：当前 \(state.appearanceMode.title)")
                     Button {
                         state.toggleNotchIslandSync()
                     } label: {
@@ -489,9 +489,12 @@ struct SidebarView: View {
             } label: {
                 Label("继续此对话", systemImage: "arrow.uturn.right")
             }
-            if !item.cwd.isEmpty && FileManager.default.fileExists(atPath: item.cwd) {
+            if !item.cwd.isEmpty {
                 Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.cwd)])
+                    let url = URL(fileURLWithPath: item.cwd)
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
                 } label: {
                     Label("在 Finder 中打开目录", systemImage: "folder")
                 }
@@ -525,7 +528,7 @@ struct SidebarView: View {
             .padding(.vertical, 4.5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isActive ? DeskTheme.surfaceSelected : Color.white.opacity(0.03))
+                    .fill(isActive ? DeskTheme.surfaceSelected : DeskTheme.subtleFill)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(isActive ? accent.opacity(0.4) : DeskTheme.hairline, lineWidth: 0.65)
@@ -595,7 +598,7 @@ private struct SidebarUpdateStatusButton: View {
             } label: {
                 Text("重启更新 v\(rel.version)")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color.black.opacity(0.9))
+                    .foregroundStyle(DeskTheme.accentButtonForeground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(DeskTheme.green))

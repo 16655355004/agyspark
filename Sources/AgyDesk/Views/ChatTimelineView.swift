@@ -7,52 +7,43 @@ struct ChatTimelineView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                if state.messages.isEmpty && !state.isSwitchingSession {
-                    WelcomeEmptyView(state: state)
-                        .frame(maxWidth: 720)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 56)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 24)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(state.messages) { msg in
-                            MessageRowView(
-                                message: msg,
-                                brand: state.currentBrand,
-                                canCrossReview: !state.isStreaming,
-                                onCrossReview: { state.crossReviewMessage(msg) },
-                                onOpenDiff: { path in state.openDiffInspector(filePath: path) }
-                            )
-                            .id(msg.id)
-                        }
-
-                        if let perm = state.pendingPermission {
-                            PermissionApprovalCard(
-                                request: perm,
-                                onRespond: { option in
-                                    state.respondToPermission(option: option)
-                                }
-                            )
-                            .id("permission-card")
-                        }
-
-                        Color.clear
-                            .frame(height: 16)
-                            .id("timeline-bottom")
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    ForEach(state.messages) { msg in
+                        MessageRowView(
+                            message: msg,
+                            brand: state.currentBrand,
+                            canCrossReview: !state.isStreaming,
+                            onCrossReview: { state.crossReviewMessage(msg) },
+                            onOpenDiff: { path in state.openDiffInspector(filePath: path) }
+                        )
+                        .id(msg.id)
                     }
-                    .frame(maxWidth: 780)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 22)
+
+                    if let perm = state.pendingPermission {
+                        PermissionApprovalCard(
+                            request: perm,
+                            onRespond: { option in
+                                state.respondToPermission(option: option)
+                            }
+                        )
+                        .id("permission-card")
+                    }
+
+                    Color.clear
+                        .frame(height: 16)
+                        .id("timeline-bottom")
                 }
+                .frame(maxWidth: 780)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 22)
             }
             .onChange(of: state.messages.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.16)) {
                     proxy.scrollTo("timeline-bottom", anchor: .bottom)
                 }
             }
-            .onChange(of: state.messages.last?.text.count) { _, _ in
+            .onChange(of: state.messages.last?.text.utf8.count) { _, _ in
                 if state.isStreaming {
                     proxy.scrollTo("timeline-bottom", anchor: .bottom)
                 }
@@ -89,7 +80,7 @@ struct WelcomeHeroHeaderView: View {
                     Image(systemName: "folder")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(DeskTheme.textSecondary)
-                    Text(state.workingDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    Text(abbreviatedWorkspacePath(state.workingDirectory.path))
                         .font(.system(size: 11.2, design: .monospaced))
                         .foregroundStyle(DeskTheme.textSecondary)
                         .lineLimit(1)
@@ -210,15 +201,13 @@ struct WelcomeStarterGridView: View {
     }
 }
 
-private struct WelcomeEmptyView: View {
-    @ObservedObject var state: AppState
-
-    var body: some View {
-        VStack(spacing: 22) {
-            WelcomeHeroHeaderView(state: state)
-            WelcomeStarterGridView(state: state)
-        }
+private func abbreviatedWorkspacePath(_ path: String) -> String {
+    let home = NSHomeDirectory()
+    if path == home { return "~" }
+    if path.hasPrefix(home + "/") {
+        return "~" + path.dropFirst(home.count)
     }
+    return path
 }
 
 private struct StarterCardButton: View {
@@ -419,9 +408,9 @@ private struct MessageRowView: View {
             if !message.text.isEmpty {
                 MarkdownContentView(
                     text: message.text,
-                    isStreaming: message.isStreaming,
-                    accentColor: msgBrand.accentColor
+                    isStreaming: message.isStreaming
                 )
+                .equatable()
             } else if message.isStreaming && message.thinking.isEmpty && message.toolCalls.isEmpty {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.mini).scaleEffect(0.75)
@@ -997,12 +986,12 @@ private struct PermissionApprovalCard: View {
                     } label: {
                         Text(opt.localizedTitle)
                             .font(.system(size: 11.8, weight: .semibold))
-                            .foregroundStyle(opt.isAllow ? Color.black.opacity(0.9) : DeskTheme.textPrimary)
+                            .foregroundStyle(opt.isAllow ? DeskTheme.invertedText : DeskTheme.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5.5)
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(opt.isAllow ? DeskTheme.textPrimary : Color.white.opacity(0.07))
+                                    .fill(opt.isAllow ? DeskTheme.textPrimary : DeskTheme.pillFill)
                             )
                     }
                     .buttonStyle(.plain)
@@ -1055,10 +1044,12 @@ struct WrapFlowLayout: Layout {
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
+        var widestRow: CGFloat = 0
 
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
             if x > 0 && x + size.width > maxWidth {
+                widestRow = max(widestRow, x - horizontalSpacing)
                 x = 0
                 y += rowHeight + verticalSpacing
                 rowHeight = 0
@@ -1066,7 +1057,11 @@ struct WrapFlowLayout: Layout {
             rowHeight = max(rowHeight, size.height)
             x += size.width + horizontalSpacing
         }
-        return CGSize(width: min(maxWidth, x == 0 ? 0 : maxWidth), height: y + rowHeight)
+        if x > 0 {
+            widestRow = max(widestRow, x - horizontalSpacing)
+        }
+        let resolvedWidth = maxWidth.isFinite ? maxWidth : widestRow
+        return CGSize(width: resolvedWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

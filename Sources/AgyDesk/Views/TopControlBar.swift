@@ -61,7 +61,7 @@ struct TopControlBar: View {
                         .padding(.vertical, 2)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(Color.white.opacity(0.045))
+                                .fill(DeskTheme.pillFill)
                         )
                     }
                 }
@@ -69,9 +69,7 @@ struct TopControlBar: View {
                 .frame(maxWidth: 420, alignment: .leading)
                 .layoutPriority(0)
 
-                // Explicit draggable / double-clickable gap filler in center of titlebar
-                TopBarDoubleClickDragView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Spacer(minLength: 8)
 
                 // Right: Restrained Action Controls (never wrap/clip)
                 HStack(spacing: 7) {
@@ -134,7 +132,7 @@ struct TopControlBar: View {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(on ? accent.opacity(0.12) : Color.white.opacity(0.04))
+                    .fill(on ? accent.opacity(0.12) : DeskTheme.pillFill)
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .stroke(on ? accent.opacity(0.38) : DeskTheme.hairline, lineWidth: 0.8)
@@ -179,7 +177,7 @@ struct TopControlBar: View {
                             )
                             .rotationEffect(.degrees(-90))
                             .frame(width: 11, height: 11)
-                            .background(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1.8))
+                            .background(Circle().stroke(DeskTheme.trackFill, lineWidth: 1.8))
                         Text(DeskTheme.formatTokenCount(ctx.used))
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(DeskTheme.textSecondary)
@@ -561,10 +559,10 @@ struct CollabConfigPopoverView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 10.2, weight: sel ? .semibold : .regular, design: .monospaced))
-                                .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                                .foregroundStyle(sel ? DeskTheme.invertedText : DeskTheme.textSecondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(sel ? DeskTheme.textPrimary : Color.white.opacity(0.05)))
+                                .background(RoundedRectangle(cornerRadius: 6).fill(sel ? DeskTheme.textPrimary : DeskTheme.pillFill))
                             }
                         }
                     }
@@ -608,10 +606,10 @@ struct CollabConfigPopoverView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 10.2, weight: sel ? .semibold : .regular))
-                        .foregroundStyle(sel ? Color.black.opacity(0.9) : DeskTheme.textSecondary)
+                        .foregroundStyle(sel ? DeskTheme.accentButtonForeground : DeskTheme.textSecondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4.5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(sel ? DeskTheme.blue : Color.white.opacity(0.05)))
+                        .background(RoundedRectangle(cornerRadius: 6).fill(sel ? DeskTheme.blue : DeskTheme.pillFill))
                     }
                 }
             }
@@ -802,7 +800,7 @@ struct QuotaDetailPopoverView: View {
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
+                            Capsule().fill(DeskTheme.trackFill)
                             Capsule()
                                 .fill(ctx.ratio > 0.78 ? DeskTheme.amber : DeskTheme.blue)
                                 .frame(width: max(4, geo.size.width * ctx.ratio))
@@ -832,7 +830,7 @@ struct QuotaDetailPopoverView: View {
                         .foregroundStyle(DeskTheme.textSecondary)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.06)))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DeskTheme.pillFill))
                 }
             }
 
@@ -852,7 +850,7 @@ struct QuotaDetailPopoverView: View {
 
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
+                            Capsule().fill(DeskTheme.trackFill)
                             Capsule()
                                 .fill(barColor)
                                 .frame(width: max(4, geo.size.width * min(max(bucket.remainingFraction, 0), 1)))
@@ -881,9 +879,20 @@ struct QuotaDetailPopoverView: View {
         }
     }
 
-    private func formattedClock(_ date: Date) -> String {
+    private static let todayClockFormatter: DateFormatter = {
         let fmt = DateFormatter()
-        fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM/dd HH:mm"
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
+    private static let dateClockFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM/dd HH:mm"
+        return fmt
+    }()
+
+    private func formattedClock(_ date: Date) -> String {
+        let fmt = Calendar.current.isDateInToday(date) ? Self.todayClockFormatter : Self.dateClockFormatter
         return fmt.string(from: date)
     }
 

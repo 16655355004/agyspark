@@ -53,183 +53,193 @@ struct AgentBlobMascotView: View {
         }
     }
 
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var isLivelyMood: Bool {
+        mood == .speaking || mood == .working || mood == .celebrating
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate + phaseSeed
-            let breath = sin(t * 2.1)
-            let activeBounce = abs(sin(t * 5.2))
-            let celebrateHop = abs(sin(t * 6.5))
-
-            let yOffset: CGFloat = {
-                switch mood {
-                case .speaking:    return -CGFloat(activeBounce) * 9.0
-                case .working:     return -CGFloat(activeBounce) * 6.5
-                case .celebrating: return -CGFloat(celebrateHop) * 13.0
-                case .listening:   return CGFloat(breath) * 2.5
-                case .idle:        return CGFloat(breath) * 3.0
-                case .standby:     return CGFloat(breath) * 2.0
+        VStack(spacing: 8) {
+            // Cute floating speech bubble right above the speaking/working blob (outside TimelineView!)
+            ZStack {
+                if let snippet = speechSnippet, !snippet.isEmpty {
+                    CuteSpeechBubble(text: snippet, tint: blobColor)
+                        .transition(.scale(scale: 0.86).combined(with: .opacity))
+                } else {
+                    Color.clear.frame(height: 1)
                 }
-            }()
+            }
+            .frame(height: 44, alignment: .bottom)
 
-            let scaleX: CGFloat = {
-                switch mood {
-                case .speaking, .working:
-                    return 1.04 + CGFloat(sin(t * 5.2)) * 0.045
-                case .celebrating:
-                    return 1.06 + CGFloat(sin(t * 6.5)) * 0.05
-                case .standby:
-                    return 0.84
-                default:
-                    return 1.0 + CGFloat(breath) * 0.018
-                }
-            }()
+            // Blob Body + Floor Glow Shadow (only animated silhouette lives inside TimelineView!)
+            ZStack {
+                Ellipse()
+                    .fill(
+                        isLivelyMood
+                            ? blobColor.opacity(0.28)
+                            : Color.black.opacity(0.28)
+                    )
+                    .frame(
+                        width: size * (mood == .standby ? 0.56 : 0.72),
+                        height: size * 0.14
+                    )
+                    .blur(radius: isLivelyMood ? 9 : 4.5)
+                    .offset(y: size * 0.48)
 
-            let scaleY: CGFloat = {
-                switch mood {
-                case .speaking, .working:
-                    return 1.04 - CGFloat(sin(t * 5.2)) * 0.045
-                case .celebrating:
-                    return 1.06 - CGFloat(sin(t * 6.5)) * 0.05
-                case .standby:
-                    return 0.84
-                default:
-                    return 1.0 - CGFloat(breath) * 0.018
-                }
-            }()
+                TimelineView(
+                    .animation(
+                        minimumInterval: isLivelyMood ? (1.0 / 30.0) : (1.0 / 12.0),
+                        paused: controlActiveState == .inactive
+                    )
+                ) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate + phaseSeed
+                    let breath = sin(t * 2.1)
+                    let activeBounce = abs(sin(t * 5.2))
+                    let celebrateHop = abs(sin(t * 6.5))
 
-            let tiltAngle: Double = {
-                switch mood {
-                case .speaking:    return Double(gazeX) * 6.0 + sin(t * 4.5) * 3.5
-                case .working:     return sin(t * 7.0) * 5.0
-                case .listening:   return Double(gazeX) * 7.0
-                case .celebrating: return sin(t * 6.5) * 8.0
-                default:           return Double(gazeX) * 3.0 + sin(t * 1.4) * 1.5
-                }
-            }()
-
-            VStack(spacing: 8) {
-                // Cute floating speech bubble right above the speaking/working blob
-                ZStack {
-                    if let snippet = speechSnippet, !snippet.isEmpty {
-                        CuteSpeechBubble(text: snippet, tint: blobColor)
-                            .transition(.scale(scale: 0.86).combined(with: .opacity))
-                    } else {
-                        Color.clear.frame(height: 1)
-                    }
-                }
-                .frame(height: 44, alignment: .bottom)
-
-                // Blob Body + Floor Glow Shadow
-                ZStack {
-                    // Ground contact shadow (shrinks slightly as blob hops up)
-                    Ellipse()
-                        .fill(
-                            (mood == .speaking || mood == .working || mood == .celebrating)
-                                ? blobColor.opacity(0.28)
-                                : Color.black.opacity(0.32)
-                        )
-                        .frame(
-                            width: size * (mood == .standby ? 0.56 : 0.72),
-                            height: size * 0.14
-                        )
-                        .blur(radius: mood == .speaking || mood == .working ? 10 : 5)
-                        .offset(y: size * 0.48)
-
-                    // Celebratory / Working sparkles around blob
-                    if mood == .celebrating || mood == .working {
-                        ForEach(0..<3, id: \.self) { idx in
-                            let angle = t * (mood == .celebrating ? 2.4 : 3.2) + Double(idx) * 2.1
-                            Image(systemName: mood == .celebrating ? "sparkle" : "bolt.fill")
-                                .font(.system(size: size * 0.12, weight: .bold))
-                                .foregroundStyle(mood == .celebrating ? DeskTheme.amber : highlightColor)
-                                .offset(
-                                    x: cos(angle) * size * 0.56,
-                                    y: sin(angle) * size * 0.36 - size * 0.12
-                                )
-                                .opacity(0.85)
+                    let yOffset: CGFloat = {
+                        switch mood {
+                        case .speaking:    return -CGFloat(activeBounce) * 9.0
+                        case .working:     return -CGFloat(activeBounce) * 6.5
+                        case .celebrating: return -CGFloat(celebrateHop) * 13.0
+                        case .listening:   return CGFloat(breath) * 2.5
+                        case .idle:        return CGFloat(breath) * 3.0
+                        case .standby:     return CGFloat(breath) * 2.0
                         }
-                    }
+                    }()
 
-                    // Actual Blob Silhouette + Eyes
+                    let scaleX: CGFloat = {
+                        switch mood {
+                        case .speaking, .working:
+                            return 1.04 + CGFloat(sin(t * 5.2)) * 0.045
+                        case .celebrating:
+                            return 1.06 + CGFloat(sin(t * 6.5)) * 0.05
+                        case .standby:
+                            return 0.84
+                        default:
+                            return 1.0 + CGFloat(breath) * 0.018
+                        }
+                    }()
+
+                    let scaleY: CGFloat = {
+                        switch mood {
+                        case .speaking, .working:
+                            return 1.04 - CGFloat(sin(t * 5.2)) * 0.045
+                        case .celebrating:
+                            return 1.06 - CGFloat(sin(t * 6.5)) * 0.05
+                        case .standby:
+                            return 0.84
+                        default:
+                            return 1.0 - CGFloat(breath) * 0.018
+                        }
+                    }()
+
+                    let tiltAngle: Double = {
+                        switch mood {
+                        case .speaking:    return Double(gazeX) * 6.0 + sin(t * 4.5) * 3.5
+                        case .working:     return sin(t * 7.0) * 5.0
+                        case .listening:   return Double(gazeX) * 7.0
+                        case .celebrating: return sin(t * 6.5) * 8.0
+                        default:           return Double(gazeX) * 3.0 + sin(t * 1.4) * 1.5
+                        }
+                    }()
+
                     ZStack {
-                        blobSilhouette
-                            .fill(
-                                LinearGradient(
-                                    colors: [highlightColor, blobColor],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .shadow(
-                                color: (mood == .speaking || mood == .working) ? blobColor.opacity(0.35) : Color.clear,
-                                radius: 18,
-                                y: 4
-                            )
-
-                        blobEyes(t: t)
-                    }
-                    .frame(width: bodyWidth, height: bodyHeight)
-                    .scaleEffect(x: scaleX, y: scaleY)
-                    .rotationEffect(.degrees(tiltAngle))
-                    .offset(y: yOffset)
-                    .opacity(mood == .standby ? 0.58 : 1.0)
-                }
-                .frame(width: size * 1.25, height: size * 1.08)
-
-                // Clean label + role chip + concrete model badge underneath
-                if let nameLabel {
-                    VStack(spacing: 3) {
-                        HStack(spacing: 4) {
-                            Text(nameLabel)
-                                .font(.system(size: 12, weight: mood == .standby ? .medium : .semibold))
-                                .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : DeskTheme.textPrimary)
-                            if isHovered && onTap != nil {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(blobColor)
+                        if mood == .celebrating || mood == .working {
+                            ForEach(0..<3, id: \.self) { idx in
+                                let angle = t * (mood == .celebrating ? 2.4 : 3.2) + Double(idx) * 2.1
+                                Image(systemName: mood == .celebrating ? "sparkle" : "bolt.fill")
+                                    .font(.system(size: size * 0.12, weight: .bold))
+                                    .foregroundStyle(mood == .celebrating ? DeskTheme.amber : highlightColor)
+                                    .offset(
+                                        x: cos(angle) * size * 0.56,
+                                        y: sin(angle) * size * 0.36 - size * 0.12
+                                    )
+                                    .opacity(0.85)
                             }
                         }
 
-                        if let roleTag, !roleTag.isEmpty {
-                            Text(roleTag)
-                                .font(.system(size: 9.8, weight: .medium))
-                                .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : blobColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(blobColor.opacity(mood == .standby ? 0.06 : 0.14))
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(blobColor.opacity(mood == .standby ? 0.14 : 0.34), lineWidth: 0.7)
-                                        )
+                        ZStack {
+                            blobSilhouette
+                                .fill(
+                                    LinearGradient(
+                                        colors: [highlightColor, blobColor],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
                                 )
-                        }
+                                .shadow(
+                                    color: (mood == .speaking || mood == .working) ? blobColor.opacity(0.35) : Color.clear,
+                                    radius: 16,
+                                    y: 4
+                                )
 
-                        if let modelBadge, !modelBadge.isEmpty {
-                            Text(modelBadge)
-                                .font(.system(size: 9.3, weight: .medium, design: .monospaced))
-                                .foregroundStyle(isHovered ? DeskTheme.textPrimary : DeskTheme.textTertiary)
-                                .lineLimit(1)
-                                .frame(maxWidth: 118)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                        .fill(isHovered ? DeskTheme.surfaceHover : Color.clear)
-                                )
+                            blobEyes(t: t)
                         }
+                        .frame(width: bodyWidth, height: bodyHeight)
+                        .scaleEffect(x: scaleX, y: scaleY)
+                        .rotationEffect(.degrees(tiltAngle))
+                        .offset(y: yOffset)
+                        .opacity(mood == .standby ? 0.58 : 1.0)
                     }
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onTap?()
+            .frame(width: size * 1.25, height: size * 1.08)
+
+            // Clean label + role chip + concrete model badge underneath (outside TimelineView!)
+            if let nameLabel {
+                VStack(spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(nameLabel)
+                            .font(.system(size: 12, weight: mood == .standby ? .medium : .semibold))
+                            .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : DeskTheme.textPrimary)
+                        if isHovered && onTap != nil {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(blobColor)
+                        }
+                    }
+
+                    if let roleTag, !roleTag.isEmpty {
+                        Text(roleTag)
+                            .font(.system(size: 9.8, weight: .medium))
+                            .foregroundStyle(mood == .standby ? DeskTheme.textTertiary : blobColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(blobColor.opacity(mood == .standby ? 0.06 : 0.14))
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(blobColor.opacity(mood == .standby ? 0.14 : 0.34), lineWidth: 0.7)
+                                    )
+                            )
+                    }
+
+                    if let modelBadge, !modelBadge.isEmpty {
+                        Text(modelBadge)
+                            .font(.system(size: 9.3, weight: .medium, design: .monospaced))
+                            .foregroundStyle(isHovered ? DeskTheme.textPrimary : DeskTheme.textTertiary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 118)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    .fill(isHovered ? DeskTheme.surfaceHover : Color.clear)
+                            )
+                    }
+                }
             }
-            .onHover { isHovered = $0 }
         }
-        .task {
-            // Natural staggered eye blinking loop
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onTap?()
+        }
+        .onHover { isHovered = $0 }
+        .task(id: controlActiveState) {
+            guard controlActiveState != .inactive else { return }
             let initialDelay = 1.2 + phaseSeed * 0.45
             try? await Task.sleep(for: .seconds(initialDelay))
             while !Task.isCancelled {

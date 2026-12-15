@@ -4,7 +4,6 @@ import SwiftUI
 // MARK: - Clean Antigravity-Inspired Geometric Wordmark
 
 struct AGYSparkWordmark: View {
-    var brand: AIBrand = .gemini
     var fontSize: CGFloat = 15
     var showSparkleAccent: Bool = false
 
@@ -16,14 +15,15 @@ struct AGYSparkWordmark: View {
                 .foregroundStyle(DeskTheme.textPrimary)
 
             if showSparkleAccent {
-                Text("2.0")
+                let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4"
+                Text("v\(ver)")
                     .font(.system(size: max(9, fontSize * 0.45), weight: .semibold, design: .monospaced))
                     .foregroundStyle(DeskTheme.textSecondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.06))
+                            .fill(DeskTheme.pillFill)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .stroke(DeskTheme.hairline, lineWidth: 0.6)
@@ -99,6 +99,8 @@ struct SplashOverlayView: View {
     @State private var minAnimationDone = false
     @State private var overlayOpacity: Double = 1
     @State private var dismissed = false
+    @State private var minTimerTask: Task<Void, Never>?
+    @State private var fallbackTimerTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -110,7 +112,7 @@ struct SplashOverlayView: View {
                     .opacity(opacity)
 
                 VStack(spacing: 6) {
-                    AGYSparkWordmark(brand: .gemini, fontSize: 20, showSparkleAccent: true)
+                    AGYSparkWordmark(fontSize: 20, showSparkleAccent: true)
                         .opacity(opacity)
 
                     HStack(spacing: 7) {
@@ -132,6 +134,10 @@ struct SplashOverlayView: View {
             if isEngineReady { dismissNow() }
         }
         .onAppear { runSequence() }
+        .onDisappear {
+            minTimerTask?.cancel()
+            fallbackTimerTask?.cancel()
+        }
         .onChange(of: isEngineReady) { _, ready in
             if ready && minAnimationDone { dismissNow() }
         }
@@ -142,13 +148,15 @@ struct SplashOverlayView: View {
             scale = 1.0
             opacity = 1.0
         }
-        Task { @MainActor in
+        minTimerTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
             minAnimationDone = true
             if isEngineReady { dismissNow() }
         }
-        Task { @MainActor in
+        fallbackTimerTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
             dismissNow()
         }
     }
@@ -156,6 +164,8 @@ struct SplashOverlayView: View {
     private func dismissNow() {
         guard !dismissed else { return }
         dismissed = true
+        minTimerTask?.cancel()
+        fallbackTimerTask?.cancel()
         withAnimation(.easeOut(duration: 0.20)) {
             overlayOpacity = 0
         }

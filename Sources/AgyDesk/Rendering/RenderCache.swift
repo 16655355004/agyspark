@@ -22,12 +22,16 @@ final class RenderCache: @unchecked Sendable {
     static let shared = RenderCache()
 
     private let markdownCache = NSCache<NSString, CachedMarkdownDocument>()
+    private let inlineCache = NSCache<NSString, CachedHighlightedCode>()
     private let codeCache = NSCache<NSString, CachedHighlightedCode>()
     private let thumbnailCache = NSCache<NSString, NSImage>()
 
     private init() {
         markdownCache.countLimit = 240
         markdownCache.totalCostLimit = 8 * 1024 * 1024
+
+        inlineCache.countLimit = 600
+        inlineCache.totalCostLimit = 4 * 1024 * 1024
 
         codeCache.countLimit = 220
         codeCache.totalCostLimit = 6 * 1024 * 1024
@@ -42,6 +46,14 @@ final class RenderCache: @unchecked Sendable {
 
     func storeBlocks(_ blocks: [MarkdownBlock], for key: String, cost: Int) {
         markdownCache.setObject(CachedMarkdownDocument(blocks: blocks), forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func cachedInline(for key: String) -> AttributedString? {
+        inlineCache.object(forKey: key as NSString)?.attributed
+    }
+
+    func storeInline(_ attributed: AttributedString, for key: String, cost: Int) {
+        inlineCache.setObject(CachedHighlightedCode(attributed: attributed), forKey: key as NSString, cost: max(1, cost))
     }
 
     func cachedCode(for key: String) -> AttributedString? {
@@ -90,7 +102,7 @@ final class RenderCache: @unchecked Sendable {
 
 @MainActor
 enum BrandLogoLoader {
-    private static var cache: [AIBrand: NSImage] = [:]
+    private static var cache: [AIBrand: NSImage?] = [:]
 
     static func logo(for brand: AIBrand) -> NSImage? {
         if let cached = cache[brand] {
@@ -109,6 +121,8 @@ enum BrandLogoLoader {
                 return img
             }
         }
+        // Cache negative misses so missing assets (e.g. vector-rendered Codex) never re-hit disk
+        cache[brand] = Optional<NSImage>.none
         return nil
     }
 }

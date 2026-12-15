@@ -2,7 +2,6 @@ import Foundation
 
 enum ACPClientError: LocalizedError, Sendable {
     case notRunning
-    case binaryNotFound
     case launchFailed(String)
     case rpcError(code: Int, message: String)
     case invalidResponse(String)
@@ -13,8 +12,6 @@ enum ACPClientError: LocalizedError, Sendable {
         switch self {
         case .notRunning:
             return "AGYSpark 引擎尚未启动"
-        case .binaryNotFound:
-            return "未检测到官方 agy CLI（预期路径 ~/.local/bin/agy）"
         case .launchFailed(let msg):
             return "无法启动 AGYSpark 引擎：\(msg)"
         case .rpcError(let code, let message):
@@ -45,13 +42,14 @@ actor ACPClient {
 
     private var nextRequestID: Int = 1
     private var pendingRequests: [Int: CheckedContinuation<JSONValue, Error>] = [:]
+    private var pendingTimeouts: [Int: Task<Void, Never>] = [:]
     private var replaySessionIDs: Set<String> = []
     private var isStopping = false
-    private(set) var isSandboxEnabled = true
-    private(set) var initializeInfo: ACPInitializeInfo?
+    private var readerTask: Task<Void, Never>?
+    private var lineContinuation: AsyncStream<[String]>.Continuation?
 
     private var eventHandler: EventHandler?
-    private let stderrBuffer = LockedStderrBuffer()
+    private let stderrBuffer = LockedByteBuffer(limit: 32_768, keepTail: true)
 
     func setEventHandler(_ handler: @escaping EventHandler) {
         self.eventHandler = handler
@@ -63,11 +61,10 @@ actor ACPClient {
 
     // MARK: - Lifecycle
 
-    func start(agyPath: String, sandbox: Bool, initTimeoutSeconds: TimeInterval = 15) async throws -> ACPInitializeInfo {
+    func start(agyPath: String, sandbox: Bool, initTimeoutSeconds: TimeInterval = 15) async throws {
         await stop()
 
         isStopping = false
-        isSandboxEnabled = sandbox
         stderrBuffer.clear()
 
         let proc = Process()
@@ -86,19 +83,32 @@ actor ACPClient {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
-        let lineBuffer = LockedNDJSONBuffer()
+        let lineBuffer = SharedNDJSONSplitter()
         let errAccumulator = stderrBuffer
 
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Strictly FIFO stream so incoming NDJSON chunks never overtake each other or termination
+        let (lineStream, lineCont) = AsyncStream<[String]>.makeStream()
+        self.lineContinuation = lineCont
+        self.readerTask = Task { [weak self] in
+            for await lines in lineStream {
+                await self?.processIncomingLines(lines)
+            }
+        }
+
+        let eofGroup = DispatchGroup()
+        eofGroup.enter()
+        let outEOF = LockedOnceFlag()
+
+        outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                if outEOF.markOnce() { eofGroup.leave() }
                 return
             }
             let lines = lineBuffer.append(chunk)
-            guard !lines.isEmpty else { return }
-            Task { [weak self] in
-                await self?.processIncomingLines(lines)
+            if !lines.isEmpty {
+                lineCont.yield(lines)
             }
         }
 
@@ -112,26 +122,38 @@ actor ACPClient {
         }
 
         proc.terminationHandler = { [weak self] finished in
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
             ProcessSupervisor.shared.unregister(pid: finished.processIdentifier)
-            let trailing = lineBuffer.flushRemainder()
-            let errText = errAccumulator.tailString()
             let exitStatus = finished.terminationStatus
-            Task { [weak self] in
-                guard let self else { return }
+            let exitedID = ObjectIdentifier(finished)
+            let client = self
+            DispatchQueue.global(qos: .utility).async {
+                _ = eofGroup.wait(timeout: .now() + 0.2)
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                if outEOF.markOnce() { eofGroup.leave() }
+                let trailing = lineBuffer.flush()
                 if !trailing.isEmpty {
-                    await self.processIncomingLines(trailing)
+                    lineCont.yield(trailing)
                 }
-                await self.handleTermination(status: exitStatus, stderrTail: errText)
+                lineCont.finish()
+                let errText = errAccumulator.utf8String()
+                Task {
+                    await client?.handleTermination(processID: exitedID, status: exitStatus, stderrTail: errText)
+                }
             }
         }
 
         do {
             try proc.run()
         } catch {
+            proc.terminationHandler = nil
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
+            if outEOF.markOnce() { eofGroup.leave() }
+            lineCont.finish()
+            self.lineContinuation = nil
+            self.readerTask?.cancel()
+            self.readerTask = nil
             throw ACPClientError.launchFailed(error.localizedDescription)
         }
 
@@ -141,6 +163,7 @@ actor ACPClient {
         self.stdoutPipe = outPipe
         self.stderrPipe = errPipe
 
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.2"
         let initParams: [String: Any] = [
             "protocolVersion": 1,
             "clientCapabilities": [
@@ -152,30 +175,25 @@ actor ACPClient {
             ],
             "clientInfo": [
                 "name": "AGYSpark",
-                "version": "0.2.0"
+                "version": appVersion
             ]
         ]
 
-        let result = try await sendRequest(method: "initialize", params: initParams, timeoutSeconds: initTimeoutSeconds)
-        let caps = result["agentCapabilities"]
-        let promptCaps = caps?["promptCapabilities"]
-        let sessionCaps = caps?["sessionCapabilities"] ?? caps?["session_capabilities"]
-        let agentInfo = result["agentInfo"]
-
-        let info = ACPInitializeInfo(
-            serverName: agentInfo?["name"]?.stringValue ?? "Antigravity ACP Server",
-            serverVersion: agentInfo?["version"]?.stringValue ?? "",
-            supportsImages: promptCaps?["image"]?.boolValue ?? true,
-            supportsEmbeddedContext: promptCaps?["embeddedContext"]?.boolValue ?? true,
-            supportsLoadSession: caps?["loadSession"]?.boolValue ?? true,
-            supportsListSessions: sessionCaps?["list"] != nil
-        )
-        self.initializeInfo = info
-        return info
+        do {
+            _ = try await sendRequest(method: "initialize", params: initParams, timeoutSeconds: initTimeoutSeconds)
+        } catch {
+            await stop()
+            throw error
+        }
     }
 
     func stop() async {
         isStopping = true
+
+        for (_, timeoutTask) in pendingTimeouts {
+            timeoutTask.cancel()
+        }
+        pendingTimeouts.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -186,6 +204,10 @@ actor ACPClient {
 
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        lineContinuation?.finish()
+        lineContinuation = nil
+        readerTask?.cancel()
+        readerTask = nil
         try? stdinHandle?.close()
         stdinHandle = nil
 
@@ -198,7 +220,6 @@ actor ACPClient {
 
         stdoutPipe = nil
         stderrPipe = nil
-        initializeInfo = nil
     }
 
     // MARK: - ACP RPC Methods
@@ -362,20 +383,28 @@ actor ACPClient {
             "params": params
         ]
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[reqID] = continuation
-            sendJSONObject(payload)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingRequests[reqID] = continuation
+                sendJSONObject(payload)
 
-            if let timeoutSeconds {
-                Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(timeoutSeconds))
-                    await self?.failRequestIfPending(reqID, error: ACPClientError.timeout(method))
+                if let timeoutSeconds {
+                    pendingTimeouts[reqID] = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(timeoutSeconds))
+                        guard !Task.isCancelled else { return }
+                        await self?.failRequestIfPending(reqID, error: ACPClientError.timeout(method))
+                    }
                 }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.failRequestIfPending(reqID, error: CancellationError())
             }
         }
     }
 
     private func failRequestIfPending(_ reqID: Int, error: Error) {
+        pendingTimeouts.removeValue(forKey: reqID)?.cancel()
         if let cont = pendingRequests.removeValue(forKey: reqID) {
             cont.resume(throwing: error)
         }
@@ -415,6 +444,7 @@ actor ACPClient {
                 handleNotification(method: method, params: msg["params"])
             } else if let reqID {
                 // Response to our request
+                pendingTimeouts.removeValue(forKey: reqID)?.cancel()
                 if let cont = pendingRequests.removeValue(forKey: reqID) {
                     if let err = msg["error"] {
                         let code = err["code"]?.intValue ?? -1
@@ -541,12 +571,23 @@ actor ACPClient {
         }
     }
 
-    private func handleTermination(status: Int32, stderrTail: String) {
+    private func handleTermination(processID: ObjectIdentifier, status: Int32, stderrTail: String) {
+        // Ignore stale termination callbacks from an already-replaced process
+        guard let currentProc = process, ObjectIdentifier(currentProc) == processID else {
+            return
+        }
         let wasIntentional = isStopping
         process = nil
         stdinHandle = nil
         stdoutPipe = nil
         stderrPipe = nil
+        lineContinuation = nil
+        readerTask = nil
+
+        for (_, timeoutTask) in pendingTimeouts {
+            timeoutTask.cancel()
+        }
+        pendingTimeouts.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -571,19 +612,11 @@ actor ACPClient {
         }
 
         let configOptions = parseConfigOptions(result["configOptions"])
-        let modelsObj = result["models"]
-        let currentModelId = modelsObj?["currentModelId"]?.stringValue
-        let availableModels: [ACPModelEntry] = (modelsObj?["availableModels"]?.arrayValue ?? []).compactMap { entry in
-            guard let id = entry["modelId"]?.stringValue else { return nil }
-            return ACPModelEntry(modelId: id, name: entry["name"]?.stringValue ?? id)
-        }
         let tierName = result["_meta"]?["antigravity"]?["tier"]?["name"]?.stringValue
 
         return ACPSessionInitResult(
             sessionId: sid,
             configOptions: configOptions,
-            currentModelId: currentModelId,
-            availableModels: availableModels,
             tierName: tierName
         )
     }
@@ -761,64 +794,5 @@ actor ACPClient {
             return String(title.prefix(44))
         }
         return ""
-    }
-}
-
-// MARK: - Thread-Safe Streaming Buffers
-
-private final class LockedNDJSONBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var buffer = Data()
-
-    func append(_ chunk: Data) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(chunk)
-
-        var lines: [String] = []
-        while let newline = buffer.firstRange(of: Data([0x0A])) {
-            let lineData = buffer.subdata(in: buffer.startIndex..<newline.lowerBound)
-            buffer.removeSubrange(buffer.startIndex..<newline.upperBound)
-            if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
-                lines.append(line)
-            }
-        }
-        return lines
-    }
-
-    func flushRemainder() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !buffer.isEmpty else { return [] }
-        let str = String(data: buffer, encoding: .utf8) ?? ""
-        buffer.removeAll()
-        return str.isEmpty ? [] : [str]
-    }
-}
-
-private final class LockedStderrBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    private let maxBytes = 32_768
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        data.append(chunk)
-        if data.count > maxBytes {
-            data.removeFirst(data.count - maxBytes)
-        }
-    }
-
-    func clear() {
-        lock.lock()
-        data.removeAll()
-        lock.unlock()
-    }
-
-    func tailString() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
     }
 }

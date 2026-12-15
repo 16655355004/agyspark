@@ -43,62 +43,30 @@ enum WorkspaceVerifyService {
     static func runVerify(command: String, cwd: String, timeoutSeconds: TimeInterval = 90) async -> VerifyRunResult {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return VerifyRunResult(command: "", exitCode: 0, outputTail: "", durationSeconds: 0, ranAt: Date())
+            return VerifyRunResult(command: "", exitCode: 0, outputTail: "", durationSeconds: 0)
         }
 
         let start = Date()
-        return await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            proc.arguments = ["-lc", trimmed]
-            proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
-            proc.standardInput = FileHandle.nullDevice
-            proc.environment = ProcessSupervisor.cleanAgyEnvironment()
+        let result = await ProcessRunner.run(
+            executablePath: "/bin/zsh",
+            arguments: ["-lc", trimmed],
+            cwd: cwd,
+            timeout: timeoutSeconds,
+            stdoutLimit: 96_000,
+            keepTail: true,
+            combineOutput: true
+        )
 
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
+        let cleaned = ProcessSupervisor.stripANSI(result.stdout)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = cleaned.count <= 4000 ? cleaned : String(cleaned.suffix(4000))
 
-            let collector = VerifyOutputCollector(limit: 96_000)
-            pipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; return }
-                collector.append(d)
-            }
-
-            do {
-                try proc.run()
-            } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                return VerifyRunResult(
-                    command: trimmed,
-                    exitCode: -1,
-                    outputTail: error.localizedDescription,
-                    durationSeconds: Date().timeIntervalSince(start),
-                    ranAt: Date()
-                )
-            }
-
-            ProcessSupervisor.shared.register(proc)
-            let timer = DispatchWorkItem {
-                if proc.isRunning {
-                    ProcessSupervisor.shared.terminate(proc, graceSeconds: 0.5)
-                }
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timer)
-            proc.waitUntilExit()
-            timer.cancel()
-            pipe.fileHandleForReading.readabilityHandler = nil
-            ProcessSupervisor.shared.unregister(pid: proc.processIdentifier)
-
-            return VerifyRunResult(
-                command: trimmed,
-                exitCode: proc.terminationStatus,
-                outputTail: collector.tail(maxChars: 4000),
-                durationSeconds: max(0.1, Date().timeIntervalSince(start)),
-                ranAt: Date()
-            )
-        }.value
+        return VerifyRunResult(
+            command: trimmed,
+            exitCode: result.exitCode,
+            outputTail: tail,
+            durationSeconds: max(0.1, Date().timeIntervalSince(start))
+        )
     }
 
     // MARK: - Project Rules Files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`)
@@ -114,43 +82,20 @@ enum WorkspaceVerifyService {
         }
     }
 
-    static func readRuleFile(at path: String) -> String {
-        (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    static func readRuleFileAsync(at path: String) async -> String {
+        await Task.detached(priority: .utility) {
+            (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        }.value
     }
 
-    static func saveRuleFile(_ content: String, to path: String) -> Bool {
-        do {
-            try content.write(toFile: path, atomically: true, encoding: .utf8)
-            return true
-        } catch {
-            return false
-        }
-    }
-}
-
-private final class VerifyOutputCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    private let limit: Int
-
-    init(limit: Int) { self.limit = limit }
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        data.append(chunk)
-        if data.count > limit {
-            data.removeFirst(data.count - limit)
-        }
-        lock.unlock()
-    }
-
-    func tail(maxChars: Int) -> String {
-        lock.lock()
-        let raw = String(data: data, encoding: .utf8) ?? ""
-        lock.unlock()
-        let cleaned = raw.replacingOccurrences(of: #"\u{001B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.count <= maxChars { return cleaned }
-        return String(cleaned.suffix(maxChars))
+    static func saveRuleFileAsync(_ content: String, to path: String) async -> Bool {
+        await Task.detached(priority: .utility) {
+            do {
+                try content.write(toFile: path, atomically: true, encoding: .utf8)
+                return true
+            } catch {
+                return false
+            }
+        }.value
     }
 }

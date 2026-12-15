@@ -37,9 +37,8 @@ if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${STAGING_DIR}/.VolumeIcon.icns"
 fi
 
-# Populate ZIP staging folder (used by native AppUpdaterService)
+# Populate ZIP staging folder (used by native AppUpdaterService — no Applications symlink)
 cp -R "${APP_BUNDLE}" "${ZIP_STAGE_FOLDER}/${APP_NAME}.app"
-ln -s /Applications "${ZIP_STAGE_FOLDER}/Applications"
 
 echo "Creating ZIP archive..."
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "${ZIP_STAGE_FOLDER}" "${ZIP_FINAL}"

@@ -15,7 +15,6 @@ actor NotchIslandBridge {
         case completed
         case error
         case canceled
-        case idle
     }
 
     enum AlertKind: String, Sendable {
@@ -202,14 +201,16 @@ actor NotchIslandBridge {
             ] as [String: Any]
         }
 
-        guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted]) else {
+        guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: []) else {
             return
         }
 
         let tmpURL = stateDir.appendingPathComponent("agydesk_status_\(UUID().uuidString).tmp")
         do {
-            try encoded.write(to: tmpURL, options: .atomic)
-            _ = Darwin.rename(tmpURL.path, stateFile.path)
+            try encoded.write(to: tmpURL)
+            if Darwin.rename(tmpURL.path, stateFile.path) != 0 {
+                try? FileManager.default.removeItem(at: tmpURL)
+            }
         } catch {
             try? FileManager.default.removeItem(at: tmpURL)
         }

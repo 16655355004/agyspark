@@ -61,8 +61,15 @@ struct DiffInspectorView: View {
             verifyCmdDraft = state.verifyCommand
             loadInitialRuleSelection()
         }
-        .onChange(of: state.workingDirectory) { _, _ in
-            verifyCmdDraft = state.verifyCommand
+        .onChange(of: state.verifyCommand) { _, newCmd in
+            verifyCmdDraft = newCmd
+        }
+        .onChange(of: state.projectRuleFiles) { _, _ in
+            // Sync selection whenever workspace rules finish loading asynchronously
+            if let current = selectedRulePath,
+               state.projectRuleFiles.contains(where: { $0.fullPath == current }) {
+                return
+            }
             loadInitialRuleSelection()
         }
         .background(DeskTheme.sidebarBackground)
@@ -117,7 +124,7 @@ struct DiffInspectorView: View {
                         .foregroundStyle(DeskTheme.textTertiary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.05)))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DeskTheme.pillFill))
                         .lineLimit(1)
                         .allowsHitTesting(false)
                 }
@@ -134,7 +141,7 @@ struct DiffInspectorView: View {
                             Text("送审")
                                 .font(.system(size: 10.8, weight: .semibold))
                         }
-                        .foregroundStyle(Color.black.opacity(0.9))
+                        .foregroundStyle(DeskTheme.invertedText)
                         .padding(.horizontal, 8.5)
                         .padding(.vertical, 4)
                         .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.textPrimary))
@@ -517,7 +524,7 @@ struct DiffInspectorView: View {
                                 Text(state.isRunningVerify ? "验证中…" : "立即验证")
                                     .font(.system(size: 10.5, weight: .semibold))
                             }
-                            .foregroundStyle(Color.black.opacity(0.9))
+                            .foregroundStyle(DeskTheme.invertedText)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
                             .background(RoundedRectangle(cornerRadius: 6).fill(DeskTheme.textPrimary))
@@ -596,10 +603,11 @@ struct DiffInspectorView: View {
                         }
                         if let path = selectedRulePath {
                             Button("保存文件") {
-                                if WorkspaceVerifyService.saveRuleFile(ruleEditorText, to: path) {
-                                    state.refreshVerifyAndRulesForCurrentWorkspace()
-                                    ruleSavedBanner = true
-                                    Task {
+                                let contentToSave = ruleEditorText
+                                Task {
+                                    if await WorkspaceVerifyService.saveRuleFileAsync(contentToSave, to: path) {
+                                        state.refreshVerifyAndRulesForCurrentWorkspace()
+                                        ruleSavedBanner = true
                                         try? await Task.sleep(for: .seconds(1.5))
                                         ruleSavedBanner = false
                                     }
@@ -619,7 +627,13 @@ struct DiffInspectorView: View {
                             let sel = selectedRulePath == rf.fullPath
                             Button {
                                 selectedRulePath = rf.fullPath
-                                ruleEditorText = WorkspaceVerifyService.readRuleFile(at: rf.fullPath)
+                                let targetPath = rf.fullPath
+                                Task {
+                                    let text = await WorkspaceVerifyService.readRuleFileAsync(at: targetPath)
+                                    if selectedRulePath == targetPath {
+                                        ruleEditorText = text
+                                    }
+                                }
                             } label: {
                                 HStack(spacing: 3.5) {
                                     Circle()
@@ -708,7 +722,14 @@ struct DiffInspectorView: View {
         let hit = state.projectRuleFiles.first(where: \.exists) ?? state.projectRuleFiles.first
         selectedRulePath = hit?.fullPath
         if let p = hit?.fullPath {
-            ruleEditorText = WorkspaceVerifyService.readRuleFile(at: p)
+            Task {
+                let text = await WorkspaceVerifyService.readRuleFileAsync(at: p)
+                if selectedRulePath == p {
+                    ruleEditorText = text
+                }
+            }
+        } else {
+            ruleEditorText = ""
         }
     }
 
@@ -822,16 +843,20 @@ struct DiffInspectorView: View {
     }
 
     private func diffLineBackground(_ line: String) -> Color {
-        if line.hasPrefix("+++") || line.hasPrefix("---") { return Color.white.opacity(0.03) }
+        if line.hasPrefix("+++") || line.hasPrefix("---") { return DeskTheme.subtleFill }
         if line.hasPrefix("@@") { return DeskTheme.blue.opacity(0.10) }
         if line.hasPrefix("+") { return DeskTheme.green.opacity(0.10) }
         if line.hasPrefix("-") { return DeskTheme.red.opacity(0.11) }
         return Color.clear
     }
 
-    private func formattedTime(_ date: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"
-        return fmt.string(from: date)
+        return fmt
+    }()
+
+    private func formattedTime(_ date: Date) -> String {
+        Self.timeFormatter.string(from: date)
     }
 }
